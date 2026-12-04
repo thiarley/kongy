@@ -271,6 +271,9 @@ body {
 
 /* Icon Buttons */
 .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 8px;
     width: 36px;
     height: 36px;
@@ -1098,7 +1101,7 @@ input:checked+.toggle-slider:before {
 #routesTable th:first-child { width: 44px; }
 #routesTable th:nth-child(2) { width: 24%; }
 #routesTable th:nth-child(3) { width: 31%; }
-#routesTable th:last-child { width: 216px; }
+#routesTable th:last-child { width: 248px; }
 #routesTable td { vertical-align: top; }
 .route-sort, .route-name-button, .route-more, .route-plugin-list {
     font: inherit;
@@ -1139,8 +1142,8 @@ input:checked+.toggle-slider:before {
 .route-plugin-list:hover .route-plugin-tag { border-color: #9aaeff; }
 .route-plugin-disabled { border-color: #566276; color: #c4cbd8; background: #273041; }
 .plugin-status-caption { font-size: .68rem; display: block; }
-.route-edit-button { padding: 4px 7px; }
-#routesTable .action-group { flex-wrap: wrap; }
+#routesTable .action-group { flex-wrap: nowrap; align-items: center; }
+#routesTable .action-group .btn-icon { width: 32px; height: 32px; padding: 6px; font-size: 1rem; }
 #routesTable button:focus-visible, .route-filter:focus-visible, .route-search input:focus-visible {
     outline: 2px solid #a5b4fc;
     outline-offset: 2px;
@@ -1178,7 +1181,8 @@ input:checked+.toggle-slider:before {
 
 @media (max-width: 1000px) {
     #routesTable th, #routesTable td { padding-left: 9px; padding-right: 9px; }
-    #routesTable th:last-child { width: 120px; }
+    #routesTable th:last-child { width: 132px; }
+    #routesTable .action-group { flex-wrap: wrap; }
 }
 
 @media (max-width: 720px) {
@@ -1274,8 +1278,6 @@ input:checked+.toggle-slider:before {
     .route-import-popup .swal2-html-container { margin-right: 10px; margin-left: 10px; }
 }
 
-.route-copy-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
-.route-copy-actions .btn { gap: 4px; padding: 4px 6px; font-size: .73rem; white-space: nowrap; }
 .route-copy-form { display: grid; gap: 8px; text-align: left; }
 .route-copy-form p { margin: 0; overflow-wrap: anywhere; }
 .route-copy-select { padding: 5px; color-scheme: dark; }

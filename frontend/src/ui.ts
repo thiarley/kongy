@@ -258,21 +258,24 @@ export class UI {
                 </td>
                 <td role="cell" class="route-action-cell">
                     <div class="action-group">
-                        <button type="button" class="btn btn-secondary route-edit-button action-edit"
-                            aria-label="${i18n.t('actions.edit')} ${routeLabel}"><i class="ph ph-pencil-simple" aria-hidden="true"></i>
-                            <span>${i18n.t('actions.edit')}</span></button>
-                        <button type="button" class="btn-icon action-plugins" aria-label="${i18n.t('actions.manage_plugins')}" title="${i18n.t('actions.manage_plugins')}">
-                            <i class="ph ph-plug"></i></button>
-                        <button type="button" class="btn-icon action-copy" aria-label="${i18n.t('actions.copy_json')}" title="${i18n.t('actions.copy_json')}">
-                            <i class="ph ph-copy"></i></button>
-                        <button type="button" class="btn-icon action-del text-danger" aria-label="${i18n.t('actions.delete')}" title="${i18n.t('actions.delete')}">
-                            <i class="ph ph-trash"></i></button>
-                    </div>
-                    <div class="route-copy-actions">
-                        <button type="button" class="btn btn-secondary action-copy-plugins">
-                            <i class="ph ph-plugs" aria-hidden="true"></i><span>${i18n.t('route_copy.copy_action')}</span></button>
-                        <button type="button" class="btn btn-secondary action-clone-route">
-                            <i class="ph ph-copy-simple" aria-hidden="true"></i><span>${i18n.t('route_copy.clone_action')}</span></button>
+                        <button type="button" class="btn-icon action-edit"
+                            aria-label="${escapeHtml(i18n.t('actions.edit'))} ${routeLabel}" title="${escapeHtml(i18n.t('actions.edit'))}">
+                            <i class="ph ph-pencil-simple" aria-hidden="true"></i></button>
+                        <button type="button" class="btn-icon action-plugins"
+                            aria-label="${escapeHtml(i18n.t('actions.manage_plugins'))}" title="${escapeHtml(i18n.t('actions.manage_plugins'))}">
+                            <i class="ph ph-plug" aria-hidden="true"></i></button>
+                        <button type="button" class="btn-icon action-copy-plugins"
+                            aria-label="${escapeHtml(i18n.t('route_copy.copy_title'))}" title="${escapeHtml(i18n.t('route_copy.copy_title'))}">
+                            <i class="ph ph-plugs" aria-hidden="true"></i></button>
+                        <button type="button" class="btn-icon action-clone-route"
+                            aria-label="${escapeHtml(i18n.t('route_copy.clone_title'))}" title="${escapeHtml(i18n.t('route_copy.clone_title'))}">
+                            <i class="ph ph-copy-simple" aria-hidden="true"></i></button>
+                        <button type="button" class="btn-icon action-copy"
+                            aria-label="${escapeHtml(i18n.t('actions.copy_json'))}" title="${escapeHtml(i18n.t('actions.copy_json'))}">
+                            <i class="ph ph-file-json" aria-hidden="true"></i></button>
+                        <button type="button" class="btn-icon action-del text-danger"
+                            aria-label="${escapeHtml(i18n.t('actions.delete'))}" title="${escapeHtml(i18n.t('actions.delete'))}">
+                            <i class="ph ph-trash" aria-hidden="true"></i></button>
                     </div>
                 </td>`;
 
