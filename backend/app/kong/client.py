@@ -4,10 +4,19 @@ Kong Admin API Client
 Provides a clean interface for communicating with Kong Admin API.
 """
 
+from asyncio import Lock
+import ssl
 from typing import Optional, Dict, Any
 import httpx
 
 from app.config import settings
+
+
+kong_write_lock = Lock()
+
+
+def admin_http_client(timeout: int) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeout, trust_env=False, verify=ssl.create_default_context())
 
 
 class KongClient:
@@ -20,6 +29,7 @@ class KongClient:
     def __init__(self, base_url: Optional[str] = None):
         self.base_url = (base_url or settings.KONG_ADMIN_URL).rstrip("/")
         self.timeout = settings.KONG_TIMEOUT
+        self.http: httpx.AsyncClient | None = None
         
     def configure(self, base_url: str):
         """Update client configuration."""
@@ -53,45 +63,30 @@ class KongClient:
         
         url = f"{self.base_url}{path}"
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.request(
-                    method=method,
-                    url=url,
-                    json=body,
-                    params=params
-                )
-                
-                # Handle empty responses (e.g., DELETE 204)
-                if response.status_code == 204 or not response.content:
-                    return {"status": response.status_code}
-                
-                # Handle error responses
-                if response.status_code >= 400:
-                    try:
-                        error_body = response.json()
-                    except Exception:
-                        error_body = {"message": response.text}
-                    
-                    return {
-                        "error": True,
-                        "status": response.status_code,
-                        "details": error_body
-                    }
-                
-                # Success response
-                return response.json()
-                
-            except httpx.RequestError as e:
-                return {
-                    "error": True,
-                    "status": 502,
-                    "details": {
-                        "message": f"Kong Admin API unavailable: {str(e)}",
-                        "url": url
-                    }
-                }
-    
+        if self.http is not None:
+            return await self._request(self.http, method, url, body, params)
+        async with admin_http_client(self.timeout) as client:
+            return await self._request(client, method, url, body, params)
+
+    async def _request(self, client, method, url, body, params):
+        try:
+            response = await client.request(method=method, url=url, json=body, params=params)
+            if response.status_code >= 400:
+                try:
+                    details = response.json()
+                except ValueError:
+                    details = {"message": "Kong returned an invalid error response"}
+                return {"error": True, "status": response.status_code, "details": details}
+            if response.status_code == 204 or not response.content:
+                return {"status": response.status_code}
+            if response.status_code < 300:
+                data = response.json()
+                if isinstance(data, dict):
+                    return data
+        except (httpx.RequestError, ValueError):
+            pass
+        return {"error": True, "status": 502, "details": {"message": "Kong Admin API unavailable or invalid response"}}
+
     # ==================== Convenience Methods ====================
     
     async def get_status(self) -> Dict[str, Any]:

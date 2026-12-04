@@ -5,10 +5,12 @@ All settings are loaded from environment variables with sensible defaults.
 """
 
 import os
+import secrets
 import json
 from pathlib import Path
 from typing import List
-from pydantic_settings import BaseSettings
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def _get_version() -> str:
@@ -46,11 +48,13 @@ class Settings(BaseSettings):
     APP_NAME: str = "Kongy"
     APP_VERSION: str = _get_version()
     DEBUG: bool = False
-    SECRET_KEY: str = "change-me-in-production-use-a-long-random-string"
+    SECRET_KEY: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
+    KONG_ALLOWED_ADMIN_URLS: List[str] = []
     
     # Kong Admin API
     KONG_ADMIN_URL: str = "http://kong:8001"
     KONG_TIMEOUT: int = 30  # seconds
+    KONGY_PREFERRED_PLUGINS: List[str] = []
     
     # JWT Configuration
     JWT_ALGORITHM: str = "HS256"
@@ -63,10 +67,8 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT: int = 5
     LOGIN_RATE_WINDOW: int = 300  # 5 minutes lockout after failed attempts
     
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = True
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8",
+                                      case_sensitive=True, env_ignore_empty=True)
 
 
 # Singleton settings instance

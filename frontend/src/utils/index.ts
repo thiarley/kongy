@@ -1,40 +1,34 @@
+import Toastify from 'toastify-js';
+import 'toastify-js/src/toastify.css';
 import { PLUGIN_ICONS } from './constants';
 
 const incrementalRenderTokens = new Map<string, number>();
 
 // ==================== Toast Notifications ====================
 
-/**
- * Show toast notification using Toastify (assumed global or imported)
- */
-declare const Toastify: any;
-
 export function showToast(message: string, type: 'success' | 'error' | 'warning' | 'info' = 'info') {
-    const gradients: Record<string, string> = {
-        success: "linear-gradient(to right, #00b09b, #96c93d)",
-        error: "linear-gradient(to right, #ff5f6d, #ffc371)",
-        warning: "linear-gradient(to right, #f8b500, #fceabb)",
-        info: "linear-gradient(to right, #a18cd1, #fbc2eb)"
+    const backgrounds = {
+        success: '#115b49',
+        error: '#812c3d',
+        warning: '#774615',
+        info: '#393b78'
     };
 
-    if (typeof Toastify !== 'undefined') {
-        Toastify({
-            text: message,
-            duration: 3500,
-            close: true,
-            gravity: "top",
-            position: "right",
-            stopOnFocus: true,
-            style: {
-                background: gradients[type] || gradients.info,
-                fontFamily: "'Inter', sans-serif",
-                borderRadius: "8px",
-                boxShadow: "0 4px 12px rgba(0,0,0,0.3)"
-            },
-        }).showToast();
-    } else {
-        console.log(`[Toast ${type}]: ${message}`);
-    }
+    Toastify({
+        text: message,
+        escapeMarkup: true,
+        duration: 3500,
+        close: true,
+        gravity: "top",
+        position: "right",
+        stopOnFocus: true,
+        style: {
+            background: backgrounds[type],
+            fontFamily: "'Inter', sans-serif",
+            borderRadius: "8px",
+            boxShadow: "0 4px 12px rgba(0,0,0,0.3)"
+        },
+    }).showToast();
 }
 
 // ==================== Loading States ====================
@@ -162,8 +156,8 @@ export function formatDate(timestamp?: number): string {
     return new Date(timestamp * 1000).toLocaleDateString('pt-BR');
 }
 
-export function escapeHtml(unsafe?: string): string {
-    if (!unsafe) return '';
+export function escapeHtml(unsafe?: unknown): string {
+    if (unsafe == null) return '';
     return String(unsafe)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
@@ -180,7 +174,8 @@ export function truncate(text: string, maxLength = 50): string {
 // ==================== Plugin Helpers ====================
 
 export function getPluginIcon(pluginName: string): string {
-    return PLUGIN_ICONS[pluginName] || PLUGIN_ICONS.default;
+    if (Object.prototype.hasOwnProperty.call(PLUGIN_ICONS, pluginName)) return PLUGIN_ICONS[pluginName];
+    return pluginName.endsWith('-auth') ? '🔒' : PLUGIN_ICONS.default;
 }
 
 export function renderPluginIcons(plugins: any[]): string {

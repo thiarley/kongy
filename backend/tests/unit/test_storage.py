@@ -125,20 +125,10 @@ class TestMemoryStorage:
         conn = await storage.get_kong_connection("testuser")
         assert conn is None
 
-    def test_clear_all(self, storage):
-        """Should clear all data."""
-        import asyncio
-        
-        async def setup():
-            await storage.create_user("user1", "hash1")
-            await storage.save_kong_connection("user1", {"url": "test"})
-        
-        asyncio.get_event_loop().run_until_complete(setup())
-        
+    @pytest.mark.asyncio
+    async def test_clear_all(self, storage):
+        await storage.create_user("user1", "hash1")
+        await storage.save_kong_connection("user1", {"url": "test"})
         storage.clear_all()
-        
-        async def verify():
-            assert await storage.count_users() == 0
-            assert await storage.get_kong_connection("user1") is None
-        
-        asyncio.get_event_loop().run_until_complete(verify())
+        assert await storage.count_users() == 0
+        assert await storage.get_kong_connection("user1") is None

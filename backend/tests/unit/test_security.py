@@ -7,8 +7,7 @@ from unittest.mock import MagicMock
 
 from app.middleware.security import (
     check_login_rate_limit,
-    clear_rate_limits,
-    _login_attempts
+    clear_rate_limits
 )
 from fastapi import HTTPException
 
@@ -69,26 +68,17 @@ class TestLoginRateLimiting:
         await check_login_rate_limit(request2)  # Should not raise
 
     @pytest.mark.asyncio
-    async def test_respects_forwarded_header(self):
-        """Should use X-Forwarded-For header when present."""
-        request = MagicMock()
-        request.client.host = "127.0.0.1"
-        request.headers = {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"}
-        
-        # This should use 10.0.0.1 as the client IP
-        for _ in range(5):
+    async def test_headers_cannot_change_the_resolved_client(self):
+        request = self._make_request("127.0.0.1")
+        for index in range(5):
+            request.headers = {"X-Forwarded-For": f"10.0.0.{index}", "X-Real-IP": f"10.1.0.{index}"}
             await check_login_rate_limit(request)
-        
-        # Should be blocked now
-        with pytest.raises(HTTPException):
+
+        request.headers = {"X-Forwarded-For": "10.0.0.10", "X-Real-IP": "10.1.0.10"}
+        with pytest.raises(HTTPException) as exc_info:
             await check_login_rate_limit(request)
-        
-        # But direct IP should still work
-        request2 = MagicMock()
-        request2.client.host = "127.0.0.1"
-        request2.headers = {}
-        
-        await check_login_rate_limit(request2)  # Should not raise
+        assert exc_info.value.status_code == 429
+
 
 
 class TestSecurityHeaders:

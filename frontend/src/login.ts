@@ -1,5 +1,6 @@
 import { i18n } from './services/i18n';
 import { Auth } from './services/auth';
+import '@phosphor-icons/web/regular';
 import './style.css'; // Ensure styles are loaded
 
 const auth = new Auth();
@@ -33,6 +34,8 @@ async function init() {
     try {
         const status = await auth.checkStatus();
         needsSetup = status.needs_setup;
+        const setupUrl = document.querySelector<HTMLInputElement>('#kong_url');
+        if (setupUrl && status.kong_admin_url) setupUrl.value = status.kong_admin_url;
         updateViewStates();
     } catch (error) {
         showError(i18n.t('messages.connection_error'));

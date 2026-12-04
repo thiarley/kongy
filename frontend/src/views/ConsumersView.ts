@@ -2,6 +2,7 @@
  * Consumers View
  * Handles consumer listing, details, credentials, ACLs and plugins
  */
+import { escapeHtml } from '../utils';
 import { api } from '../services/api';
 import { i18n } from '../services/i18n';
 import { UI } from '../ui';
@@ -14,6 +15,7 @@ export interface ConsumersViewCallbacks {
 }
 
 let currentConsumer: any = null;
+let latestCredentialsRequest = 0;
 
 export function getCurrentConsumer() {
     return currentConsumer;
@@ -60,6 +62,10 @@ export async function loadConsumerDetails(ui: UI, consumer: any, callbacks: Cons
     if (customIdInput) customIdInput.value = consumer.custom_id || '';
     if (tagsInput) tagsInput.value = (consumer.tags || []).join(', ');
 
+    document.querySelectorAll<HTMLElement>('.credential-tabs .tab-btn').forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.cred === 'basic-auth');
+    });
+
     // Load sub-resources
     loadConsumerAcls(consumer.id);
     loadConsumerCredentials(consumer.id, 'basic-auth', ui);
@@ -101,11 +107,11 @@ export async function loadConsumerAcls(consumerId: string) {
             } else {
                 tbody.innerHTML = acls.map((acl: any) => `
                     <tr>
-                        <td><span class="badge badge-primary">${acl.group}</span></td>
+                        <td><span class="badge badge-primary">${escapeHtml(acl.group)}</span></td>
                         <td>${new Date(acl.created_at * 1000).toLocaleDateString()}</td>
                         <td>
-                            <button class="btn-icon acl-edit-btn" data-id="${acl.id}" data-group="${acl.group}"><i class="ph ph-pencil-simple"></i></button>
-                            <button class="btn-icon text-danger acl-delete-btn" data-id="${acl.id}" data-group="${acl.group}"><i class="ph ph-trash"></i></button>
+                            <button class="btn-icon acl-edit-btn" data-id="${escapeHtml(acl.id)}" data-group="${escapeHtml(acl.group)}"><i class="ph ph-pencil-simple"></i></button>
+                            <button class="btn-icon text-danger acl-delete-btn" data-id="${escapeHtml(acl.id)}" data-group="${escapeHtml(acl.group)}"><i class="ph ph-trash"></i></button>
                         </td>
                     </tr>
                  `).join('');
@@ -140,12 +146,13 @@ export async function loadConsumerAcls(consumerId: string) {
 }
 
 export async function loadConsumerCredentials(consumerId: string, type: string, ui?: UI) { // ui optional
+    const request = ++latestCredentialsRequest;
     const tbody = document.querySelector('#consumerCredentialsTable tbody');
     if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="text-center text-muted">${i18n.t('messages.loading')}</td></tr>`;
 
     try {
         const res = await api.getConsumerCredentials(consumerId, type);
-        if (currentConsumer?.id !== consumerId) return;
+        if (request !== latestCredentialsRequest || currentConsumer?.id !== consumerId) return;
         const creds = res.data || [];
 
         if (tbody) {
@@ -162,11 +169,11 @@ export async function loadConsumerCredentials(consumerId: string, type: string, 
 
                     return `
                         <tr>
-                            <td><code>${detail}</code></td>
+                            <td><code>${escapeHtml(detail)}</code></td>
                             <td>${new Date(c.created_at * 1000).toLocaleDateString()}</td>
                             <td>
-                                <button class="btn-icon cred-edit-btn" data-id="${c.id}" data-raw="${dataStr}"><i class="ph ph-pencil-simple"></i></button>
-                                <button class="btn-icon text-danger cred-delete-btn" data-id="${c.id}"><i class="ph ph-trash"></i></button>
+                                <button class="btn-icon cred-edit-btn" data-id="${escapeHtml(c.id)}" data-raw="${escapeHtml(dataStr)}"><i class="ph ph-pencil-simple"></i></button>
+                                <button class="btn-icon text-danger cred-delete-btn" data-id="${escapeHtml(c.id)}"><i class="ph ph-trash"></i></button>
                             </td>
                         </tr>
                      `;
@@ -204,7 +211,9 @@ export async function loadConsumerCredentials(consumerId: string, type: string, 
             }
         }
     } catch (e) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="text-danger">${i18n.t('messages.error')}</td></tr>`;
+        if (request === latestCredentialsRequest && currentConsumer?.id === consumerId && tbody) {
+            tbody.innerHTML = `<tr><td colspan="3" class="text-danger">${i18n.t('messages.error')}</td></tr>`;
+        }
     }
 }
 
@@ -223,14 +232,14 @@ export async function loadConsumerPlugins(consumerId: string) {
         } else {
             tbody.innerHTML = plugins.map((p: any) => `
                 <tr>
-                    <td><span class="badge badge-primary">${p.name}</span></td>
+                    <td><span class="badge badge-primary">${escapeHtml(p.name)}</span></td>
                     <td><span class="badge ${p.enabled ? 'badge-success' : 'badge-warning'}">${p.enabled ? i18n.t('plugins.enabled') : i18n.t('plugins.disabled')}</span></td>
                     <td>${new Date(p.created_at * 1000).toLocaleDateString()}</td>
                     <td>
-                        <button class="btn-icon text-primary plugin-toggle-btn" data-id="${p.id}" data-enabled="${p.enabled}">
+                        <button class="btn-icon text-primary plugin-toggle-btn" data-id="${escapeHtml(p.id)}" data-enabled="${p.enabled}">
                             <i class="ph ph-${p.enabled ? 'pause' : 'play'}"></i>
                         </button>
-                        <button class="btn-icon text-danger plugin-delete-btn" data-id="${p.id}">
+                        <button class="btn-icon text-danger plugin-delete-btn" data-id="${escapeHtml(p.id)}">
                             <i class="ph ph-trash"></i>
                         </button>
                     </td>

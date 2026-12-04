@@ -15,12 +15,9 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       target: production
-    ports:
-      - "8080:80"
+    network_mode: "service:backend"
     depends_on:
       - backend
-    networks:
-      - kongy-net
     restart: unless-stopped
     # Security: read-only filesystem
     read_only: true
@@ -46,8 +43,12 @@ services:
     environment:
       - KONG_ADMIN_URL=${KONG_ADMIN_URL}
       - SECRET_KEY=${SECRET_KEY}
+      - KONG_ALLOWED_ADMIN_URLS=${KONG_ALLOWED_ADMIN_URLS:-[]}
+      - KONGY_PREFERRED_PLUGINS=${KONGY_PREFERRED_PLUGINS:-[]}
       - DEBUG=false
       - CORS_ORIGINS=${CORS_ORIGINS:-["http://localhost:8080"]}
+    ports:
+      - "8080:80"
     networks:
       - kongy-net
       - kong-net # Connect to existing Kong network
@@ -58,12 +59,6 @@ services:
       - /tmp
     security_opt:
       - no-new-privileges:true
-    healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
 
 networks:
   kongy-net:

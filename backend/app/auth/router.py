@@ -7,22 +7,30 @@ Provides endpoints for:
 - Status check (check if setup is needed)
 """
 
-from datetime import datetime, timedelta
+from asyncio import Lock
+from datetime import datetime, timedelta, timezone
+from secrets import token_urlsafe
+
+from starlette.concurrency import run_in_threadpool
 
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field, field_validator
 import bcrypt
-from jose import jwt
+import jwt
 
 from app.config import settings
 from app.storage.memory import get_storage
 from app.middleware.security import check_login_rate_limit
 from app.middleware.auth import get_current_user
 from app.kong.client import get_kong_client
+from app.system.router import allowed_admin_url
 
 
 router = APIRouter()
+setup_lock = Lock()
+password_lock = Lock()
+dummy_password_hash = bcrypt.hashpw(token_urlsafe(24).encode(), bcrypt.gensalt()).decode()
 
 # ==================== Helper Functions ====================
 
@@ -56,9 +64,13 @@ class SetupRequest(BaseModel):
 
     @field_validator('kong_admin_url')
     def validate_url(cls, v):
-        if v and not (v.startswith('http://') or v.startswith('https://')):
-            raise ValueError('URL must start with http:// or https://')
-        return v
+        return allowed_admin_url(v) if v else None
+
+    @field_validator('password')
+    def validate_password_bytes(cls, value):
+        if len(value.encode()) > 72:
+            raise ValueError('Password must be at most 72 UTF-8 bytes')
+        return value
 
 
 class SetupResponse(BaseModel):
@@ -111,7 +123,7 @@ async def auth_status():
         needs_setup=user_count == 0,
         app_name=settings.APP_NAME,
         version=settings.APP_VERSION,
-        kong_admin_url=current_url
+        kong_admin_url=current_url if user_count == 0 else None
     )
 
 
@@ -134,35 +146,16 @@ async def initial_setup(request: SetupRequest):
     """
     storage = get_storage()
     
-    # Check if setup was already done
-    user_count = await storage.count_users()
-    if user_count > 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Setup already completed. Please login."
-        )
-    
-    # Hash password and create user
-    password_hash = get_password_hash(request.password)
-    # save key user
-    user = await storage.create_user(
-        username=request.username,
-        password_hash=password_hash,
-        role="admin"
-    )
+    async with setup_lock:
+        if await storage.count_users():
+            raise HTTPException(400, "Setup already completed. Please login.")
+        password_hash = await run_in_threadpool(get_password_hash, request.password)
+        user = await storage.create_user(request.username, password_hash, role="admin")
+        await storage.update_user(user["username"], {"session_version": token_urlsafe(24)})
+        if request.kong_admin_url:
+            await storage.save_kong_connection(user["username"], {"admin_url": request.kong_admin_url})
+            get_kong_client().configure(request.kong_admin_url)
 
-    # Configure Kong URL if provided
-    if request.kong_admin_url:
-        # Save connection settings for admin
-        await storage.save_kong_connection(
-            user["username"], 
-            {"admin_url": request.kong_admin_url}
-        )
-        
-        # Configure global client
-        client = get_kong_client()
-        client.configure(request.kong_admin_url)
-    
     return SetupResponse(
         message="Admin user created successfully. Please login.",
         username=user["username"]
@@ -194,27 +187,20 @@ async def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends
     
     # Get user
     user = await storage.get_user(form_data.username)
-    if not user:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid username or password"
-        )
-    
-    # Verify password
-    if not verify_password(form_data.password, user["password_hash"]):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid username or password"
-        )
-    
-    # Create JWT token
-    expire = datetime.utcnow() + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
+    session_version = user.get("session_version") if user else None
+    password_hash = user["password_hash"] if user else dummy_password_hash
+    verified = await run_in_threadpool(verify_password, form_data.password, password_hash)
+    if not user or not verified:
+        raise HTTPException(401, "Invalid username or password")
+
+    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
     token_data = {
         "sub": user["username"],
         "role": user.get("role", "user"),
+        "session_version": session_version,
         "exp": expire
     }
-    
+
     access_token = jwt.encode(
         token_data,
         settings.SECRET_KEY,
@@ -244,48 +230,30 @@ async def get_me(current_user: dict = Depends(get_current_user)):
     )
 
 
-@router.post("/change-password")
-async def change_password(request: Request, current_user: dict = Depends(get_current_user)):
-    """
-    Change current user's password.
-    
-    Args:
-        request: JSON body with old_password, new_password
-        
-    Returns:
-        Success message
-        
-    Raises:
-        HTTPException 400 if validation fails
-        HTTPException 401 if old password incorrect
-    """
-    data = await request.json()
-    old_password = data.get("old_password")
-    new_password = data.get("new_password")
-    
-    if not old_password or not new_password:
-        raise HTTPException(status_code=400, detail="Missing old_password or new_password")
-        
-    if len(new_password) < 8:
-         raise HTTPException(status_code=400, detail="New password must be at least 8 characters")
+class PasswordChange(BaseModel):
+    old_password: str = Field(min_length=1, max_length=72)
+    new_password: str = Field(min_length=8, max_length=72)
 
+    @field_validator('new_password')
+    def validate_password_bytes(cls, value):
+        if len(value.encode()) > 72:
+            raise ValueError('Password must be at most 72 UTF-8 bytes')
+        return value
+
+
+@router.post("/change-password")
+async def change_password(data: PasswordChange, current_user: dict = Depends(get_current_user)):
     storage = get_storage()
-    
-    # Get full user data (to verify password)
     username = current_user["username"]
-    user = await storage.get_user(username)
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-        
-    # Verify old password
-    if not verify_password(old_password, user["password_hash"]):
-        raise HTTPException(status_code=400, detail="Incorrect old password")
-        
-    # Update password
-    new_hash = get_password_hash(new_password)
-    await storage.update_user(username, {"password_hash": new_hash})
-    
+    async with password_lock:
+        user = await storage.get_user(username)
+        if not user:
+            raise HTTPException(404, "User not found")
+        if not await run_in_threadpool(verify_password, data.old_password, user["password_hash"]):
+            raise HTTPException(400, "Incorrect old password")
+        new_hash = await run_in_threadpool(get_password_hash, data.new_password)
+        await storage.update_user(username, {"password_hash": new_hash, "session_version": token_urlsafe(24)})
+
     return {"message": "Password updated successfully"}
 
 

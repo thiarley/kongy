@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](https://www.typescriptlang.org/)
-[![Vite](https://img.shields.io/badge/Vite-5.x-purple.svg)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-8.x-purple.svg)](https://vitejs.dev/)
 [![Kong](https://img.shields.io/badge/Kong-3.x-green.svg)](https://konghq.com/)
 
 > [!NOTE]
@@ -21,6 +21,7 @@
 - 📦 **Docker Ready** - Ready for deployment with Docker Compose
 - 🧪 **Kong Local** - Development environment with integrated Kong
 - 🔌 **Plugin Management** - Apply plugins to routes, services, and consumers
+- **Route copying** lets you copy selected plugins between routes in the same service or clone a route with its plugins.
 - 📤 **Import/Export** - Export and import route configurations
 - ⚡ **Vite + TypeScript** - Modern frontend with Hot Module Replacement
 
@@ -141,6 +142,7 @@ kongy/
 |----------|-------------|---------|
 | `SECRET_KEY` | JWT signing key | `change-me...` |
 | `KONG_ADMIN_URL` | Kong Admin API URL | `http://kong:8001` |
+| `KONGY_PREFERRED_PLUGINS` | JSON array of plugin names to show first, in order, when enabled in Kong. Example `["custom-auth","rate-limiting"]`. | `[]` |
 | `DEBUG` | Enable debug mode | `false` |
 | `JWT_EXPIRE_MINUTES` | Token expiration | `60` |
 | `CORS_ORIGINS` | Allowed CORS origins | `["http://localhost:8081"]` |

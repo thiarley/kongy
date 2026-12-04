@@ -1,40 +1,34 @@
-/**
- * Dashboard View
- * Displays Kong node status and statistics
- */
 import { api } from '../services/api';
+import { i18n } from '../services/i18n';
+import { showToast } from '../utils';
 
 export interface DashboardCallbacks {
     switchView: (view: string) => void;
 }
 
+function display(id: string, value: string | number | undefined) {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value == null || value === '' ? '—' : String(value);
+}
+
 export async function loadDashboard(callbacks: DashboardCallbacks) {
     callbacks.switchView('DASHBOARD');
 
-    const dashHostname = document.getElementById('dashHostname');
-    const dashVersion = document.getElementById('kongVersionBadge');
+    const [info, status, services, routes, catalog] = await Promise.allSettled([
+        api.getNodeInfo(), api.getNodeStatus(), api.getServices(), api.getAllRoutes(), api.getAvailablePlugins()
+    ]);
+    const node = info.status === 'fulfilled' ? info.value : undefined;
+    const listeners = node?.configuration?.admin_listen;
+    display('dashHostname', node?.hostname);
+    display('kongVersionBadge', node?.version ? `Kong ${node.version}` : undefined);
+    display('dashLuaVersion', node?.lua_version);
+    display('dashPluginsCount', catalog.status === 'fulfilled' ? catalog.value.enabled_plugins.length : undefined);
+    display('dashAdminListen', Array.isArray(listeners) ? listeners.join(', ') : listeners);
+    display('dashTotalRequests', status.status === 'fulfilled' ? status.value.server?.total_requests : undefined);
+    display('dashActiveServices', services.status === 'fulfilled' ? services.value.data.length : undefined);
+    display('dashTotalRoutes', routes.status === 'fulfilled' ? routes.value.data.length : undefined);
 
-    if (dashHostname) dashHostname.innerText = 'Loading...';
-
-    try {
-        const status = await api.getNodeStatus();
-
-        if (dashHostname) dashHostname.innerText = status.hostname || 'localhost';
-        if (dashVersion) dashVersion.innerText = `Kong ${status.version}`;
-
-        const luaEl = document.getElementById('dashLuaVersion');
-        const pluginsEl = document.getElementById('dashPluginsCount');
-        const adminEl = document.getElementById('dashAdminListen');
-        const requestsEl = document.getElementById('dashTotalRequests');
-        const servicesEl = document.getElementById('dashActiveServices');
-
-        if (luaEl) luaEl.innerText = status.lua_version || '-';
-        if (pluginsEl) pluginsEl.innerText = (status.plugins?.enabled_in_cluster || []).length.toString();
-        if (adminEl) adminEl.innerText = (status.configuration?.admin_listen || []).join(', ');
-        if (requestsEl) requestsEl.innerText = (status.server?.total_requests || 0).toString();
-        if (servicesEl) servicesEl.innerText = (status.database?.services || 0).toString();
-
-    } catch (e) {
-        console.error('Dashboard load failed', e);
+    if ([info, status, services, routes, catalog].some(result => result.status === 'rejected')) {
+        showToast(i18n.t('messages.connection_error'), 'warning');
     }
 }

@@ -9,13 +9,8 @@ The abstract interface allows easy migration to a database in the future.
 """
 
 from typing import Optional, Dict, Any
-from passlib.context import CryptContext
 
 from app.storage.interface import StorageInterface
-
-
-# Password hashing context
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 class MemoryStorage(StorageInterface):

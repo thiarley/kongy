@@ -1,4 +1,5 @@
 // src/main.ts
+import '@phosphor-icons/web/regular';
 import './style.css'; // Optional if we move styles to src
 import { App } from './app';
 

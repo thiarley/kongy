@@ -67,7 +67,6 @@ export const METHODS = {
 
 // Plugin Icons
 export const PLUGIN_ICONS: Record<string, string> = {
-    'trt-custom-auth': '🔒',
     'cors': '🌐',
     'rate-limiting': '⏱️',
     'key-auth': '🔑',

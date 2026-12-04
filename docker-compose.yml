@@ -38,7 +38,9 @@ services:
       dockerfile: Dockerfile
     environment:
       - KONG_ADMIN_URL=http://kong:8001
-      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
+      - SECRET_KEY=${SECRET_KEY:-}
+      - KONG_ALLOWED_ADMIN_URLS=${KONG_ALLOWED_ADMIN_URLS:-[]}
+      - KONGY_PREFERRED_PLUGINS=${KONGY_PREFERRED_PLUGINS:-[]}
       - DEBUG=true
       - CORS_ORIGINS=["http://localhost:${FRONTEND_PORT:-8081}", "http://127.0.0.1:${FRONTEND_PORT:-8081}"]
     ports:
@@ -55,7 +57,9 @@ services:
   # ============================================
 
   kong-database:
-    image: postgres:15-alpine
+    build:
+      context: ./dev-services
+      target: postgres
     environment:
       POSTGRES_USER: kong
       POSTGRES_PASSWORD: kongpass
@@ -72,8 +76,8 @@ services:
       start_period: 10s
 
   kong-migrations:
-    image: kong:3.5
-    command: kong migrations bootstrap
+    image: kong:3.9.5
+    command: ["/bin/sh", "-ec", "kong migrations bootstrap && kong migrations up && kong migrations finish"]
     environment:
       KONG_DATABASE: postgres
       KONG_PG_HOST: kong-database
@@ -89,7 +93,7 @@ services:
     restart: on-failure
 
   kong:
-    image: kong:3.5
+    image: kong:3.9.5
     environment:
       KONG_DATABASE: postgres
       KONG_PG_HOST: kong-database
@@ -126,7 +130,11 @@ services:
   # ============================================
 
   mock-api:
-    image: kennethreitz/httpbin
+    build:
+      context: ./dev-services
+      target: mock-api
+    environment:
+      PORT: "80"
     networks:
       - kongy-net
     restart: unless-stopped

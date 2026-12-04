@@ -1,3 +1,4 @@
+import Swal from 'sweetalert2';
 /**
  * Services View
  * Handles service listing, creation and management
@@ -162,8 +163,7 @@ export function bindServiceCallbacks(
 
     // Delete service
     ui.triggerServiceDelete = async (svc: any) => {
-        // @ts-ignore - Swal is global
-        const result = await Swal.fire({
+            const result = await Swal.fire({
             title: i18n.t('services.delete_confirm', { name: svc.name }),
             icon: 'warning',
             showCancelButton: true,

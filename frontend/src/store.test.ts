@@ -41,6 +41,29 @@ describe('Store', () => {
             expect(filtered[0].name).toBe('users-api');
         });
 
+        it('finds hosts, accent-insensitive tags and disabled plugins', () => {
+            store.setRoutesAndPlugins([
+                { id: '1', hosts: ['api.example'], tags: ['público'] }, { id: '2', methods: ['POST'] }
+            ], [{ id: 'p1', name: 'cors', enabled: false, route: { id: '1' } }]);
+
+            for (const search of [' API.EXAMPLE ', 'publico', 'CORS']) {
+                store.setSearchFilter(search);
+                expect(store.filteredRoutes.map((route: { id: string }) => route.id)).toEqual(['1']);
+            }
+            store.clearFilters();
+            store.setFilter('hasPlugins', false);
+            expect(store.filteredRoutes.map((route: { id: string }) => route.id)).toEqual(['2']);
+            store.setFilter('method', 'any');
+            expect(store.filteredRoutes).toEqual([]);
+        });
+
+        it('keeps the route list visible when plugin metadata is unavailable', () => {
+            store.setFilter('hasPlugins', true);
+            store.setRoutesAndPlugins([{ id: '1', name: 'route' }], null);
+            expect(store.state.routePluginsAvailable).toBe(false);
+            expect(store.filteredRoutes).toHaveLength(1);
+        });
+
         it('should remove route by id', () => {
             store.setRoutes([
                 { id: '1', name: 'route1' },

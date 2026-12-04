@@ -2,7 +2,7 @@ export interface KongEntity {
     id: string;
     created_at?: number;
     updated_at?: number;
-    tags?: string[];
+    tags?: string[] | null;
 }
 
 export interface Service extends KongEntity {
@@ -18,11 +18,11 @@ export interface Service extends KongEntity {
 }
 
 export interface Route extends KongEntity {
-    name?: string;
+    name?: string | null;
     protocols: string[];
-    methods?: string[];
-    paths?: string[];
-    hosts?: string[];
+    methods?: string[] | null;
+    paths?: string[] | null;
+    hosts?: string[] | null;
     strip_path?: boolean;
     preserve_host?: boolean;
     service?: { id: string };
@@ -50,6 +50,8 @@ export interface Plugin extends KongEntity {
 export interface Upstream extends KongEntity {
     name: string;
     algorithm?: string;
+    hash_on?: string;
+    hash_fallback?: string;
     slots?: number;
     healthchecks?: any;
 }
@@ -76,3 +78,5 @@ export interface ApiResponse<T> {
     data: T[];
     next?: string;
 }
+
+export type RoutePluginSummary = Pick<Plugin, 'id' | 'name' | 'enabled' | 'route'>;

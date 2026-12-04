@@ -1,9 +1,9 @@
+import Swal from 'sweetalert2';
 import { store } from './store';
 import {
     formatDate,
     escapeHtml,
     getPluginIcon,
-    truncate,
     parseCommaSeparated,
     joinWithComma,
     $,
@@ -16,6 +16,12 @@ import { i18n } from './services/i18n';
 
 export class UI {
     private api: any;
+    private routePage = 0;
+    private readonly routePageSize = 30;
+    private routeListKey: readonly unknown[] = [];
+    private filteredRoutes: Route[] = [];
+    private renderedPage = -1;
+    private modalOpeners = new Map<string, HTMLElement | null>();
     private els: Record<string, HTMLElement | null>;
 
     public triggerServiceSelect: Function = () => { };
@@ -25,6 +31,8 @@ export class UI {
     public triggerConsumerCredentials: Function = () => { };
     public triggerConsumerDetails: Function = () => { };
     public triggerPlugins: Function = () => { };
+    public triggerCopyRoutePlugins: (route: Route) => void = () => {};
+    public triggerCloneRoute: (route: Route) => void = () => {};
     public triggerServiceEdit: Function = () => { };
     public triggerServicePlugins: Function = () => { };
     public triggerServiceDelete: Function = () => { };
@@ -78,8 +86,7 @@ export class UI {
 
     render(state: any) {
         if (state.currentView === 'routes') {
-            this.renderRoutes(store.filteredRoutes, state.selectedRoutes);
-            this.renderStats();
+            this.updateRouteList();
             this.updateToolbar(state);
             this.updateSortIndicators();
         }
@@ -115,23 +122,23 @@ export class UI {
 
                 el.innerHTML = `
                 <div class="svc-header">
-                    <div class="svc-name">${escapeHtml(svc.name || i18n.t('actions.new'))}</div>
+                    <button type="button" class="svc-name">${escapeHtml(svc.name || i18n.t('actions.new'))}</button>
                     <div class="svc-actions">
-                        <button class="btn-icon svc-plugins" title="${i18n.t('nav.plugins')}" onclick="event.stopPropagation()">
+                        <button class="btn-icon svc-plugins" title="${i18n.t('nav.plugins')}">
                             <i class="ph ph-plugs"></i>
                         </button>
-                        <button class="btn-icon svc-edit" title="${i18n.t('actions.edit')}" onclick="event.stopPropagation()">
+                        <button class="btn-icon svc-edit" title="${i18n.t('actions.edit')}">
                             <i class="ph ph-pencil-simple"></i>
                         </button>
-                        <button class="btn-icon svc-delete text-danger" title="${i18n.t('actions.delete')}" onclick="event.stopPropagation()">
+                        <button class="btn-icon svc-delete text-danger" title="${i18n.t('actions.delete')}">
                             <i class="ph ph-trash"></i>
                         </button>
                     </div>
                 </div>
-                <div class="svc-id font-monospace">${svc.id}</div>
+                <div class="svc-id font-monospace">${escapeHtml(svc.id)}</div>
                 <div class="svc-meta">
-                    <span class="badge badge-secondary">${protocol}</span>
-                    <span class="badge badge-outline">${host}${port}${path}</span>
+                    <span class="badge badge-secondary">${escapeHtml(protocol)}</span>
+                    <span class="badge badge-outline">${escapeHtml(host)}${escapeHtml(port)}${escapeHtml(path)}</span>
                 </div>
             `;
 
@@ -155,162 +162,150 @@ export class UI {
         });
     }
 
-    renderRoutes(routes: Route[], selectedSet: Set<string>) {
-        // Robustness: Re-query in case of DOM changes
-        const tbody = document.querySelector('#routesTable tbody') || this.els.routesTable;
-        if (!tbody) {
-            console.error('Routes table body not found');
+    changeRoutePage(offset: number) {
+        this.routePage += offset;
+        document.getElementById('routesScroll')?.scrollTo(0, 0);
+        this.updateRouteList();
+    }
+
+    private updateRouteList() {
+        const state = store.state;
+        const key = [state.routes, state.plugins, ...Object.values(state.filters), store.sortKey, store.sortOrder, state.routePluginsAvailable, state.isLoading];
+        const changed = key.some((part, index) => part !== this.routeListKey[index]);
+        if (changed) {
+            this.filteredRoutes = store.filteredRoutes;
+            const sameFilters = this.routeListKey.slice(2, -1).every((part, index) => part === key[index + 2]);
+            if (!sameFilters || state.routes.length === 0) this.routePage = 0;
+            this.routeListKey = key;
+            this.renderStats(this.filteredRoutes.length);
+        }
+        const pageCount = Math.max(1, Math.ceil(this.filteredRoutes.length / this.routePageSize));
+        this.routePage = Math.max(0, Math.min(this.routePage, pageCount - 1));
+        const first = this.routePage * this.routePageSize;
+        if (changed || this.renderedPage !== this.routePage) {
+            this.renderRoutes(this.filteredRoutes.slice(first, first + this.routePageSize));
+            this.renderedPage = this.routePage;
+            const summary = document.getElementById('routePageSummary');
+            if (summary) summary.textContent = i18n.t('routes.page_summary', {
+                first: this.filteredRoutes.length ? first + 1 : 0,
+                last: Math.min(first + this.routePageSize, this.filteredRoutes.length),
+                count: this.filteredRoutes.length
+            });
+            (document.getElementById('previousRoutePage') as HTMLButtonElement).disabled = this.routePage === 0;
+            (document.getElementById('nextRoutePage') as HTMLButtonElement).disabled = this.routePage + 1 >= pageCount;
+        }
+        this.els.routesTable?.querySelectorAll<HTMLInputElement>('.route-check').forEach(input => {
+            input.checked = state.selectedRoutes.has(input.value);
+            input.closest('tr')?.classList.toggle('selected-row', input.checked);
+        });
+        const pluginFilter = document.getElementById('routePluginFilter') as HTMLSelectElement;
+        pluginFilter.disabled = !state.routePluginsAvailable;
+        this.syncSelectAllCheckbox(this.filteredRoutes, state.selectedRoutes);
+    }
+
+    renderRoutes(routes: Route[]) {
+        const tbody = this.els.routesTable;
+        if (!tbody) return;
+        if (routes.length === 0) {
+            const message = store.state.isLoading ? 'messages.loading'
+                : store.state.routes.length ? 'routes.no_matches' : 'routes.empty_state';
+            tbody.innerHTML = `<tr role="row"><td role="cell" colspan="5" class="text-center text-muted p-4">
+                <p>${i18n.t(message)}</p></td></tr>`;
             return;
         }
 
-        try {
-            if (routes.length === 0) {
-                tbody.innerHTML = `
-                    <tr>
-                        <td colspan="9" class="text-center text-muted p-4">
-                            <i class="ph ph-path" style="font-size: 2rem; opacity: 0.5;"></i>
-                            <p>${i18n.t('routes.empty_state')}</p>
-                        </td>
-                    </tr>
-                `;
-                return;
-            }
+        const fragment = document.createDocumentFragment();
+        for (const route of routes) {
+            const tr = document.createElement('tr');
+            tr.setAttribute('role', 'row');
+            const raw = route.raw || route;
+            const name = raw.name || i18n.t('routes.unnamed');
+            const paths: string[] = raw.paths || [];
+            const hosts: string[] = raw.hosts || [];
+            const expression: string[] = raw.expression ? [raw.expression] : [];
+            const matches = [...paths, ...hosts, ...expression];
+            const primaryMatches = paths.length && hosts.length ? [paths[0], hosts[0]] : matches.slice(0, 2);
+            const tags: string[] = raw.tags || [];
+            const plugins = store.getRoutePlugins(route.id, true);
+            const routeLabel = escapeHtml(name);
 
-            renderIncrementally({
-                key: 'routes',
-                container: tbody as HTMLElement,
-                items: routes,
-                batchSize: 40,
-                renderItem: (route: Route) => {
-                const tr = document.createElement('tr');
-                const isSelected = !!route.id && selectedSet.has(route.id);
-                if (isSelected) tr.classList.add('selected-row');
-
-                const raw = route.raw || route;
-                const name = raw.name || `<i class="text-muted">(sem nome)</i>`;
-                const paths = (raw.paths || []).join(', ') || '-';
-                const tags = raw.tags || [];
-
-                const sourceBadge = route.source === 'remote'
-                    ? `<span class="badge badge-success">Kong</span>`
-                    : `<span class="badge badge-warning">Local</span>`;
-
-                const routePlugins = store.getRoutePlugins(route.id);
-                const pluginIcons = this.renderPluginIndicators(routePlugins);
-                const created = formatDate(raw.created_at || route.created_at);
-
-                tr.innerHTML = `
-                <td>
-                    <input type="checkbox" class="route-check" ${isSelected ? 'checked' : ''}>
+            tr.innerHTML = `
+                <td role="cell" class="route-select-cell"><input type="checkbox" class="route-check"
+                    aria-label="${escapeHtml(i18n.t('routes.select_route', { name }))}"></td>
+                <td role="cell" class="route-name-cell">
+                    <button type="button" class="route-name-button action-edit" title="${i18n.t('actions.edit')}">${routeLabel}</button>
+                    <div class="route-id text-muted small font-monospace" title="${escapeHtml(route.id)}">${escapeHtml(route.id)}</div>
+                    ${tags.length ? `<div class="route-tags">${tags.slice(0, 3).map(tag =>
+                        `<span class="badge badge-neutral" title="${escapeHtml(tag)}">${escapeHtml(tag)}</span>`).join('')}
+                        ${tags.length > 3 ? `<span class="badge badge-neutral" title="${escapeHtml(tags.slice(3).join(', '))}">+${tags.length - 3}</span>` : ''}
+                    </div>` : ''}
                 </td>
-                <td>
-                    <div class="fw-bold text-white">${name}</div>
-                    <div class="text-muted small font-monospace" title="${route.id || ''}">${truncate(route.id || '', 20)}</div>
+                <td role="cell" class="route-match-cell">
+                    <div class="route-methods">${this.renderMethodBadges(raw.methods || [])}</div>
+                    ${primaryMatches.map(match => `<code class="route-match" title="${escapeHtml(match)}">${escapeHtml(match)}</code>`).join('')}
+                    ${matches.length > primaryMatches.length ? `<button type="button" class="route-more">${i18n.t('routes.more_matches', { count: matches.length - primaryMatches.length })}</button>` : ''}
                 </td>
-                <td>
-                    <div class="route-methods mb-1">
-                        ${this.renderMethodBadges(raw.methods || [])}
-                    </div>
-                    <div class="route-path text-truncate cursor-pointer" style="max-width: 250px;" title="${escapeHtml(paths)}">${escapeHtml(paths)}</div>
+                <td role="cell" class="route-plugin-cell">${plugins.length ? `
+                    <button type="button" class="route-plugin-list action-plugins" aria-label="${i18n.t('actions.manage_plugins')}"
+                        title="${escapeHtml(plugins.map(plugin => plugin.name).join(', '))}">
+                        ${plugins.slice(0, 3).map(plugin => `<span class="route-plugin-tag ${plugin.enabled ? '' : 'route-plugin-disabled'}">
+                            ${escapeHtml(plugin.name)}
+                            ${plugin.enabled ? '' : `<span class="plugin-status-caption">${i18n.t('routes.plugin_disabled')}</span>`}
+                        </span>`).join('')}
+                        ${plugins.length > 3 ? `<span class="route-plugin-tag">+${plugins.length - 3}</span>` : ''}
+                    </button>` : `<span class="text-muted small">${i18n.t(store.state.routePluginsAvailable
+                        ? 'routes.no_route_plugins' : 'routes.plugins_unavailable')}</span>`}
                 </td>
-                <td class="text-center">
-                    <span class="option-indicator ${raw.preserve_host ? 'active' : ''}" title="${i18n.t('routes.preserve_host')}">
-                        ${raw.preserve_host ? '✅' : '⬜'}
-                    </span>
-                </td>
-                <td class="text-center">
-                    <span class="option-indicator ${raw.strip_path ? 'active' : ''}" title="${i18n.t('routes.strip_path')}">
-                        ${raw.strip_path !== false ? '✅' : '⬜'}
-                    </span>
-                </td>
-                <td>
-                    <div class="route-tags">
-                        ${tags.slice(0, 3).map((t: string) =>
-                    `<span class="badge badge-neutral">${escapeHtml(t)}</span>`
-                ).join('')}
-                        ${tags.length > 3 ? `<span class="badge badge-neutral">+${tags.length - 3}</span>` : ''}
-                    </div>
-                    ${pluginIcons}
-                </td>
-                <td>${sourceBadge}</td>
-                <td>${created}</td>
-                <td>
+                <td role="cell" class="route-action-cell">
                     <div class="action-group">
-                        <button class="btn-icon action-edit" title="${i18n.t('actions.edit')}">
-                            <i class="ph ph-pencil-simple"></i>
-                        </button>
-                        <button class="btn-icon action-plugins" title="${i18n.t('actions.manage_plugins')}">
-                            <i class="ph ph-plug"></i>
-                        </button>
-                        <button class="btn-icon action-copy" title="${i18n.t('actions.copy_json')}">
-                            <i class="ph ph-copy"></i>
-                        </button>
-                        <button class="btn-icon action-del text-danger" title="${i18n.t('actions.delete')}">
-                            <i class="ph ph-trash"></i>
-                        </button>
+                        <button type="button" class="btn btn-secondary route-edit-button action-edit"
+                            aria-label="${i18n.t('actions.edit')} ${routeLabel}"><i class="ph ph-pencil-simple" aria-hidden="true"></i>
+                            <span>${i18n.t('actions.edit')}</span></button>
+                        <button type="button" class="btn-icon action-plugins" aria-label="${i18n.t('actions.manage_plugins')}" title="${i18n.t('actions.manage_plugins')}">
+                            <i class="ph ph-plug"></i></button>
+                        <button type="button" class="btn-icon action-copy" aria-label="${i18n.t('actions.copy_json')}" title="${i18n.t('actions.copy_json')}">
+                            <i class="ph ph-copy"></i></button>
+                        <button type="button" class="btn-icon action-del text-danger" aria-label="${i18n.t('actions.delete')}" title="${i18n.t('actions.delete')}">
+                            <i class="ph ph-trash"></i></button>
                     </div>
-                </td>
-            `;
+                    <div class="route-copy-actions">
+                        <button type="button" class="btn btn-secondary action-copy-plugins">
+                            <i class="ph ph-plugs" aria-hidden="true"></i><span>${i18n.t('route_copy.copy_action')}</span></button>
+                        <button type="button" class="btn btn-secondary action-clone-route">
+                            <i class="ph ph-copy-simple" aria-hidden="true"></i><span>${i18n.t('route_copy.clone_action')}</span></button>
+                    </div>
+                </td>`;
 
-                (tr.querySelector('.route-check') as HTMLElement).onchange = (e: any) => {
-                    if (!route.id) return;
-                    store.selectRoute(route.id, e.target.checked);
-                };
-                (tr.querySelector('.action-edit') as HTMLElement).onclick = () => this.triggerEdit(route);
-                (tr.querySelector('.action-plugins') as HTMLElement).onclick = () => this.triggerPlugins(route);
-                (tr.querySelector('.action-del') as HTMLElement).onclick = () => this.triggerDelete(route);
-                (tr.querySelector('.action-copy') as HTMLElement).onclick = () => {
-                    navigator.clipboard.writeText(JSON.stringify(raw, null, 2));
+            const checkbox = tr.querySelector<HTMLInputElement>('.route-check')!;
+            checkbox.value = route.id;
+            checkbox.onchange = () => store.selectRoute(route.id, checkbox.checked);
+            tr.querySelectorAll<HTMLButtonElement>('.action-edit').forEach(button => button.onclick = () => this.triggerEdit(route));
+            tr.querySelectorAll<HTMLButtonElement>('.action-plugins').forEach(button => button.onclick = () => this.triggerPlugins(route));
+            tr.querySelector<HTMLButtonElement>('.action-copy-plugins')!.onclick = () => this.triggerCopyRoutePlugins(route);
+            tr.querySelector<HTMLButtonElement>('.action-clone-route')!.onclick = () => this.triggerCloneRoute(route);
+            tr.querySelector<HTMLButtonElement>('.action-del')!.onclick = () => this.triggerDelete(route);
+            tr.querySelector<HTMLButtonElement>('.action-copy')!.onclick = async () => {
+                try {
+                    await navigator.clipboard.writeText(JSON.stringify(raw, null, 2));
                     showToast(i18n.t('messages.copied'), 'success');
-                };
-                const pathEl = tr.querySelector('.route-path') as HTMLElement;
-                if (pathEl) {
-                    pathEl.onclick = (e) => {
-                        e.stopPropagation();
-                        const pathList = raw.paths || [];
-                        if (pathList.length === 0) return;
-                        
-                        // @ts-ignore
-                        Swal.fire({
-                            title: i18n.t('routes.paths_modal_title') || 'Caminhos da Rota',
-                            html: `
-                                <div style="text-align: left; max-height: 300px; overflow-y: auto;">
-                                    ${pathList.map((p: string) => `
-                                        <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; margin-bottom: 6px; background: rgba(255,255,255,0.05); border-radius: 6px; font-family: monospace;">
-                                            <span style="word-break: break-all; color: #38bdf8;">${escapeHtml(p)}</span>
-                                            <button class="btn-icon path-copy-btn" data-path="${escapeHtml(p)}" style="padding: 4px;" title="${i18n.t('actions.copy_json') || 'Copiar'}">
-                                                <i class="ph ph-copy" style="font-size: 1.1rem;"></i>
-                                            </button>
-                                        </div>
-                                    `).join('')}
-                                </div>
-                            `,
-                            showConfirmButton: false,
-                            showCloseButton: true,
-                            background: '#1e293b',
-                            color: '#f8fafc',
-                            customClass: {
-                                popup: 'glass-panel'
-                            },
-                            didOpen: (popup: any) => {
-                                popup.querySelectorAll('.path-copy-btn').forEach((btn: any) => {
-                                    btn.onclick = () => {
-                                        navigator.clipboard.writeText(btn.dataset.path || '');
-                                        showToast(i18n.t('messages.copied'), 'success');
-                                    };
-                                });
-                            }
-                        });
-                    };
+                } catch {
+                    showToast(i18n.t('messages.error'), 'error');
                 }
-
-                return tr;
-                },
-                onComplete: () => this.syncSelectAllCheckbox(routes, selectedSet)
-            });
-        } catch (e: any) {
-            console.error('Error rendering routes', e);
+            };
+            const more = tr.querySelector<HTMLButtonElement>('.route-more');
+            if (more) more.onclick = () => {
+                const list = document.createElement('ul');
+                list.className = 'route-match-list';
+                for (const match of matches) {
+                    const item = document.createElement('li');
+                    item.textContent = match;
+                    list.append(item);
+                }
+                void Swal.fire({ titleText: name, html: list, customClass: { popup: 'route-import-popup' } });
+            };
+            fragment.append(tr);
         }
+        tbody.replaceChildren(fragment);
     }
 
     syncSelectAllCheckbox(routes: Route[], selectedSet: Set<string>) {
@@ -326,7 +321,7 @@ export class UI {
 
     renderMethodBadges(methods: string[]) {
         if (!methods || methods.length === 0) {
-            return '<span class="badge badge-outline">ANY</span>';
+            return `<span class="badge badge-outline">${i18n.t('routes.any_method')}</span>`;
         }
 
         const colors: Record<string, string> = {
@@ -338,22 +333,8 @@ export class UI {
         };
 
         return methods.slice(0, 4).map(m =>
-            `<span class="badge ${colors[m] || 'badge-secondary'}">${m}</span>`
+            `<span class="badge ${colors[m] || 'badge-secondary'}">${escapeHtml(m)}</span>`
         ).join('') + (methods.length > 4 ? `<span class="badge badge-neutral">+${methods.length - 4}</span>` : '');
-    }
-
-    renderPluginIndicators(plugins: Plugin[]) {
-        if (!plugins || plugins.length === 0) return '';
-
-        const icons = plugins
-            .filter(p => p.enabled)
-            .slice(0, 5)
-            .map(p => `<span class="plugin-icon" title="${p.name}">${getPluginIcon(p.name)}</span>`)
-            .join('');
-
-        const extra = plugins.length > 5 ? `<span class="plugin-count">+${plugins.length - 5}</span>` : '';
-
-        return `<div class="plugin-indicators">${icons}${extra}</div>`;
     }
 
     renderConsumers(consumers: Consumer[]) {
@@ -389,7 +370,7 @@ export class UI {
             const tags = c.tags || [];
 
             tr.innerHTML = `
-                <td class="font-monospace small text-muted">${c.id.substring(0, 8)}...</td>
+                <td class="font-monospace small text-muted">${escapeHtml(c.id.substring(0, 8))}...</td>
                 <td class="fw-bold text-white">${escapeHtml(c.username || '-')}</td>
                 <td>${escapeHtml(c.custom_id || '-')}</td>
                 <td>
@@ -435,7 +416,7 @@ export class UI {
         const host = service.host || '-';
         const port = service.port ? `:${service.port}` : '';
         const path = service.path || '';
-        const meta = `${protocol}://${host}${port}${path}`;
+        const meta = `${escapeHtml(protocol)}://${escapeHtml(host)}${escapeHtml(port)}${escapeHtml(path)}`;
 
         if (sidebarContainer) sidebarContainer.classList.remove('hidden');
         if (badge) badge.textContent = service.name || service.id;
@@ -445,30 +426,26 @@ export class UI {
         }
     }
 
-    renderStats() {
+    renderStats(filtered: number) {
         if (!this.els.stats) return;
-
         const stats = store.stats;
-        this.els.stats.innerHTML = `
-            <span class="stat-number">${stats.total}</span> ${i18n.t('routes.title')}
-            <span class="stat-divider">|</span>
-            <span class="stat-info">${stats.withPlugins}</span> ${i18n.t('routes.with_plugins')}
-        `;
+        const key = store.state.routePluginsAvailable ? 'list_summary' : 'list_summary_unavailable';
+        this.els.stats.textContent = i18n.t(`routes.${key}`, {
+            filtered, total: stats.total, plugins: stats.withPlugins
+        });
     }
 
-    updateToolbar(state: any) {
+    updateToolbar(state: typeof store.state) {
         const count = state.selectedRoutes.size;
-        const hasSelection = count > 0;
-
-        const ids = ['deleteSelectedBtn', 'batchEditBtn', 'pluginBatchBtn', 'exportRoutesBtn'];
-        ids.forEach(id => {
-            const el = document.getElementById(id) as HTMLButtonElement;
-            if (el) el.disabled = !hasSelection;
-        });
-
-        if (this.els.deleteBtn) {
-            this.els.deleteBtn.innerHTML = `<i class="ph ph-trash"></i> ${count > 0 ? `(${count})` : ''}`;
+        const ids = ['deleteSelectedBtn', 'batchEditBtn', 'pluginBatchBtn', 'exportRoutesBtn', 'clearRouteSelection'];
+        for (const id of ids) {
+            const button = document.getElementById(id) as HTMLButtonElement;
+            if (button) button.disabled = count === 0 || state.isLoading;
         }
+        const toolbar = document.querySelector<HTMLElement>('.route-selection');
+        if (toolbar) toolbar.dataset.hasSelection = String(count > 0);
+        const selection = document.getElementById('routeSelectedCount');
+        if (selection) selection.textContent = i18n.t('routes.selected_count', { count });
     }
 
     updateSortIndicators() {
@@ -482,9 +459,11 @@ export class UI {
                         ? ' <i class="ph ph-caret-up"></i>'
                         : ' <i class="ph ph-caret-down"></i>';
                     th.classList.add('sorted');
+                    th.setAttribute('aria-sort', store.sortOrder === 'asc' ? 'ascending' : 'descending');
                 } else {
                     indicator.innerHTML = '';
                     th.classList.remove('sorted');
+                    th.removeAttribute('aria-sort');
                 }
             }
         });
@@ -493,17 +472,24 @@ export class UI {
     openModal(id: string) {
         const el = document.getElementById(id);
         if (el) {
+            if (!this.modalOpeners.has(id)) {
+                this.modalOpeners.set(id, document.activeElement as HTMLElement | null);
+            }
             el.classList.remove('hidden');
-            const firstInput = el.querySelector('input:not([type="hidden"]), select, textarea') as HTMLElement;
-            if (firstInput) setTimeout(() => firstInput.focus(), 100);
+            const firstInput = Array.from(el.querySelectorAll<HTMLElement>('input:not([type="hidden"]):enabled, select:enabled, textarea:enabled'))
+                .find(input => input.getClientRects().length > 0);
+            (firstInput || el.querySelector<HTMLElement>('button:enabled'))?.focus();
         }
     }
 
     closeModal(id: string) {
         const el = document.getElementById(id);
         if (el) {
+            const wasOpen = !el.classList.contains('hidden');
             el.classList.add('hidden');
             clearFieldErrors(el);
+            const opener = this.modalOpeners.get(id);
+            this.modalOpeners.delete(id);
             if (id === 'editModal') {
                 el.classList.remove('mode-batch');
                 const btn = document.getElementById('saveRouteBtn') as HTMLElement;
@@ -511,9 +497,15 @@ export class UI {
                 const nameInput = document.getElementById('input_name') as HTMLInputElement;
                 if (nameInput) {
                     nameInput.disabled = false;
-                    nameInput.placeholder = 'nome-da-rota';
+
                 }
                 el.querySelectorAll('.batch-field-check').forEach((cb: any) => cb.checked = false);
+            }
+            if (wasOpen) {
+                const target = opener?.getClientRects().length
+                    ? opener
+                    : id === 'editModal' ? document.getElementById('routeSearch') : undefined;
+                target?.focus();
             }
             if (id === 'serviceModal') {
                 this.clearServiceForm();
@@ -584,7 +576,7 @@ export class UI {
         const nameInput = document.getElementById('input_name') as HTMLInputElement;
         if (nameInput) {
             nameInput.disabled = false;
-            nameInput.placeholder = 'nome-da-rota';
+
         }
     }
 
@@ -621,17 +613,32 @@ export class UI {
             });
         });
 
-        document.querySelectorAll('.close-modal').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                const modal = (e.target as HTMLElement).closest('.modal');
-                if (modal) modal.classList.add('hidden');
-            });
-        });
-
-
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                this.closeAllModals();
+        document.addEventListener('keydown', event => {
+            if (Swal.isVisible()) return;
+            const openIds = [...this.modalOpeners.keys()];
+            const modalId = openIds[openIds.length - 1];
+            const modal = modalId ? document.getElementById(modalId) : null;
+            if (!modal) return;
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                this.closeModal(modalId);
+                return;
+            }
+            if (event.key !== 'Tab') return;
+            const focusable = Array.from(modal.querySelectorAll<HTMLElement>(
+                'button:enabled, input:enabled, select:enabled, textarea:enabled, a[href], [tabindex="0"]'))
+                .filter(element => element.getClientRects().length > 0);
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (!modal.contains(document.activeElement)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first)?.focus();
+            } else if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last?.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first?.focus();
             }
         });
     }
@@ -645,8 +652,8 @@ export class UI {
         if (!schema || !schema.fields) {
             container.innerHTML = `
                 <div class="text-muted mb-2">Sem esquema disponível. Use JSON:</div>
-                <textarea id="plg_json_blob" class="form-control plugin-field" 
-                    style="height:150px; font-family:monospace;" 
+                <textarea id="plg_json_blob" class="form-control plugin-field"
+                    style="height:150px; font-family:monospace;"
                     placeholder='{"key": "value"}'></textarea>
             `;
             return;
@@ -669,43 +676,44 @@ export class UI {
             const required = meta.required ? '<span class="text-danger">*</span>' : '';
             const defaultVal = meta.default !== undefined ? meta.default : '';
             const help = meta.default !== undefined
-                ? `<small class="text-muted">Padrão: ${JSON.stringify(meta.default)}</small>`
+                ? `<small class="text-muted">Padrão: ${escapeHtml(JSON.stringify(meta.default))}</small>`
                 : '';
 
             if (meta.type === 'boolean') {
                 html += `
                 <div class="form-group">
                     <label class="checkbox-label">
-                        <input type="checkbox" id="${fieldId}" class="plugin-field" 
-                            data-key="${fieldName}" ${meta.default === true ? 'checked' : ''}>
-                        <span>${fieldName} ${required}</span>
+                        <input type="checkbox" id="${escapeHtml(fieldId)}" class="plugin-field"
+                            data-key="${escapeHtml(fieldName)}" ${meta.default === true ? 'checked' : ''}>
+                        <span>${escapeHtml(fieldName)} ${required}</span>
                     </label>
                     ${help}
                 </div>`;
             } else if (meta.type === 'number' || meta.type === 'integer') {
                 html += `
                 <div class="form-group">
-                    <label>${fieldName} ${required}</label>
-                    <input type="number" id="${fieldId}" class="form-control plugin-field" 
-                        data-key="${fieldName}" placeholder="${defaultVal}">
+                    <label>${escapeHtml(fieldName)} ${required}</label>
+                    <input type="number" id="${escapeHtml(fieldId)}" class="form-control plugin-field"
+                        data-key="${escapeHtml(fieldName)}" placeholder="${escapeHtml(defaultVal)}">
                     ${help}
                 </div>`;
             } else if (meta.type === 'set' || meta.type === 'array') {
                 html += `
                 <div class="form-group">
-                    <label>${fieldName} (lista) ${required}</label>
-                    <input type="text" id="${fieldId}" class="form-control plugin-field" 
-                        data-key="${fieldName}" placeholder="valor1, valor2...">
+                    <label>${escapeHtml(fieldName)} (lista) ${required}</label>
+                    <input type="text" id="${escapeHtml(fieldId)}" class="form-control plugin-field"
+                        data-key="${escapeHtml(fieldName)}" placeholder="valor1, valor2...">
                     ${help}
                 </div>`;
             } else if (meta.one_of) {
                 const options = meta.one_of.map((o: any) =>
-                    `<option value="${o}" ${o === defaultVal ? 'selected' : ''}>${o}</option>`
+                    `<option value="${escapeHtml(o)}" ${o === defaultVal ? 'selected' : ''}>${escapeHtml(o)}</option>`
                 ).join('');
                 html += `
                 <div class="form-group">
-                    <label>${fieldName} ${required}</label>
-                    <select id="${fieldId}" class="form-control plugin-field" data-key="${fieldName}">
+                    <label>${escapeHtml(fieldName)} ${required}</label>
+                    <select id="${escapeHtml(fieldId)}" class="form-control plugin-field" data-key="${escapeHtml(fieldName)}">
+                        <option value="">—</option>
                         ${options}
                     </select>
                     ${help}
@@ -713,9 +721,9 @@ export class UI {
             } else {
                 html += `
                 <div class="form-group">
-                    <label>${fieldName} ${required}</label>
-                    <input type="text" id="${fieldId}" class="form-control plugin-field" 
-                        data-key="${fieldName}" placeholder="${defaultVal}">
+                    <label>${escapeHtml(fieldName)} ${required}</label>
+                    <input type="text" id="${escapeHtml(fieldId)}" class="form-control plugin-field"
+                        data-key="${escapeHtml(fieldName)}" placeholder="${escapeHtml(defaultVal)}">
                     ${help}
                 </div>`;
             }
@@ -726,68 +734,51 @@ export class UI {
 
     populateRouteForm(route: Route) {
         const raw = route.raw || route;
-
-        const nameInput = document.getElementById('input_name') as HTMLInputElement;
-        const pathsInput = document.getElementById('input_paths') as HTMLInputElement;
-        const tagsInput = document.getElementById('input_tags') as HTMLInputElement;
-        const stripPath = document.getElementById('input_strip_path') as HTMLInputElement;
-        const preserveHost = document.getElementById('input_preserve_host') as HTMLInputElement;
-        const jsonEditor = document.getElementById('jsonEditor') as HTMLTextAreaElement;
-
-        if (nameInput) nameInput.value = raw.name || '';
-        if (pathsInput) pathsInput.value = joinWithComma(raw.paths);
-        if (tagsInput) tagsInput.value = joinWithComma(raw.tags);
-        if (stripPath) stripPath.checked = raw.strip_path !== false;
-        if (preserveHost) preserveHost.checked = raw.preserve_host === true;
-        if (jsonEditor) jsonEditor.value = JSON.stringify(raw, null, 4);
-
-        const methods = raw.methods || [];
-        document.querySelectorAll('#methodChecks input').forEach((cb: any) => {
-            cb.checked = methods.includes(cb.value);
-        });
+        for (const field of ['name', 'paths', 'tags', 'hosts', 'methods'] as const) {
+            const input = document.getElementById(`input_${field}`) as HTMLInputElement;
+            input.value = Array.isArray(raw[field]) ? joinWithComma(raw[field]) : raw[field] || '';
+        }
+        (document.getElementById('input_strip_path') as HTMLInputElement).checked = raw.strip_path !== false;
+        (document.getElementById('input_preserve_host') as HTMLInputElement).checked = raw.preserve_host === true;
+        const { id, created_at, updated_at, ws_id, service, ...fields } = raw;
+        (document.getElementById('jsonEditor') as HTMLTextAreaElement).value = JSON.stringify(fields, null, 4);
     }
 
-    getRouteFormData() {
-        const nameInput = document.getElementById('input_name') as HTMLInputElement;
-        const pathsInput = document.getElementById('input_paths') as HTMLInputElement;
-        const tagsInput = document.getElementById('input_tags') as HTMLInputElement;
-        const stripPath = document.getElementById('input_strip_path') as HTMLInputElement;
-        const preserveHost = document.getElementById('input_preserve_host') as HTMLInputElement;
+    getRouteFormData(allowJson = true, original?: Route): Partial<Route> {
+        if (allowJson && !document.getElementById('tab-json')?.classList.contains('hidden')) {
+            const editor = document.getElementById('jsonEditor') as HTMLTextAreaElement;
+            try {
+                const parsed = JSON.parse(editor.value);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+                const { id, service, created_at, updated_at, ws_id, ...payload } = parsed;
+                return payload;
+            } catch {
+                throw new Error(i18n.t('routes.invalid_json'));
+            }
+        }
 
+        const raw = original?.raw || original;
         const data: Partial<Route> = {};
+        const name = (document.getElementById('input_name') as HTMLInputElement).value.trim() || null;
+        const stripPath = (document.getElementById('input_strip_path') as HTMLInputElement).checked;
+        const preserveHost = (document.getElementById('input_preserve_host') as HTMLInputElement).checked;
+        if (!raw || name !== (raw.name || null)) data.name = name;
+        if (!raw || stripPath !== (raw.strip_path !== false)) data.strip_path = stripPath;
+        if (!raw || preserveHost !== (raw.preserve_host === true)) data.preserve_host = preserveHost;
 
-        if (nameInput?.value) data.name = nameInput.value.trim();
-        if (pathsInput?.value) data.paths = parseCommaSeparated(pathsInput.value);
-        if (tagsInput?.value) data.tags = parseCommaSeparated(tagsInput.value);
-
-        data.strip_path = stripPath?.checked ?? true;
-        data.preserve_host = preserveHost?.checked ?? false;
-
-        const methods: string[] = [];
-        document.querySelectorAll('#methodChecks input:checked').forEach((cb: any) => {
-            methods.push(cb.value);
-        });
-        if (methods.length > 0) data.methods = methods;
-
+        for (const field of ['paths', 'tags', 'hosts', 'methods'] as const) {
+            const input = document.getElementById(`input_${field}`) as HTMLInputElement;
+            // Preserve Kong values such as regex paths with embedded commas on unrelated edits.
+            if (raw && input.value === joinWithComma(raw[field])) continue;
+            const values = parseCommaSeparated(field === 'methods' ? input.value.toUpperCase() : input.value);
+            data[field] = values.length ? values : null;
+        }
         return data;
     }
 
     clearRouteForm() {
-        const inputs = ['input_name', 'input_paths', 'input_tags'];
-        inputs.forEach(id => {
-            const el = document.getElementById(id) as HTMLInputElement;
-            if (el) el.value = '';
-        });
-
-        const stripPath = document.getElementById('input_strip_path') as HTMLInputElement;
-        const preserveHost = document.getElementById('input_preserve_host') as HTMLInputElement;
-        if (stripPath) stripPath.checked = true;
-        if (preserveHost) preserveHost.checked = false;
-
-        document.querySelectorAll('#methodChecks input').forEach((cb: any) => cb.checked = false);
-
-        const jsonEditor = document.getElementById('jsonEditor') as HTMLTextAreaElement;
-        if (jsonEditor) jsonEditor.value = '{}';
+        this.populateRouteForm({ id: '', protocols: [] });
+        (document.getElementById('jsonEditor') as HTMLTextAreaElement).value = '{}';
     }
 
     clearServiceForm() {
@@ -831,27 +822,13 @@ export class UI {
         const nameInput = document.getElementById('input_name') as HTMLInputElement;
         if (nameInput) nameInput.disabled = active;
 
-        // Update Title and Button
+        modal.classList.toggle('mode-batch', active);
+        modal.querySelectorAll('.route-single').forEach(el => el.classList.toggle('hidden', active));
+        modal.querySelector<HTMLButtonElement>('[data-target="tab-form"]')?.click();
+
         const title = document.getElementById('editModalTitle');
         const saveBtn = document.getElementById('saveRouteBtn');
-
-        if (title) {
-            title.innerText = active
-                ? `${i18n.t('actions.edit')} ${count} ${i18n.t('routes.title')} (${i18n.t('plugins.apply_batch')})`
-                : `${i18n.t('actions.edit')} ${i18n.t('routes.title')}`; // Singular technically but Routes View title is plural. Using 'routes.title' (Rotas) might be weird "Edit Rotas". 
-            // Let's stick to "Editor de Rota" or something generic? 
-            // Or "Edit Route" if I had singular key.
-            // I'll use hardcoded "Editar Rota" -> i18n.t('actions.edit') + ' ' + 'Rota' (no singular key) or just assume context.
-            // Let's use `${i18n.t('actions.edit')} Rota` for now as I missed singular route.
-        }
-
-        // Actually, let's just use "Rota" literal or add it. I'll use "Rota" literal to avoid breaking if key missing.
-        // Wait, I can't add key now easily without risk.
-        if (title) {
-            title.innerText = active
-                ? `${i18n.t('actions.edit')} ${count} Rotas`
-                : `${i18n.t('actions.edit')} Rota`;
-        }
+        if (title) title.textContent = active ? i18n.t('routes.edit_count', { count }) : i18n.t('actions.edit_route');
 
         if (saveBtn) {
             saveBtn.textContent = active ? i18n.t('plugins.apply_batch') : i18n.t('actions.save');
@@ -923,26 +900,26 @@ export class UI {
                 : `<span class="badge badge-danger">${i18n.t('plugins.disabled')}</span>`;
 
             return `
-                <div class="plugin-item ${statusClass}" data-plugin-id="${plugin.id}">
+                <div class="plugin-item ${statusClass}" data-plugin-id="${escapeHtml(plugin.id)}">
                     <div class="plugin-item-info">
                         <span class="plugin-item-icon">${icon}</span>
                         <div>
                             <div class="plugin-item-name">${escapeHtml(plugin.name)}</div>
-                            <div class="plugin-item-id">${plugin.id}</div>
+                            <div class="plugin-item-id">${escapeHtml(plugin.id)}</div>
                         </div>
                     </div>
                     <div class="plugin-item-status">
                         ${statusBadge}
                         <label class="toggle-switch" title="${isEnabled ? i18n.t('actions.disconnect') : i18n.t('actions.connect')}">
-                            <input type="checkbox" class="plugin-toggle" data-id="${plugin.id}" ${isEnabled ? 'checked' : ''}>
+                            <input type="checkbox" class="plugin-toggle" data-id="${escapeHtml(plugin.id)}" ${isEnabled ? 'checked' : ''}>
                             <span class="toggle-slider"></span>
                         </label>
                     </div>
                     <div class="plugin-item-actions">
-                        <button class="btn-icon plugin-edit-btn" data-id="${plugin.id}" title="${i18n.t('actions.edit')}">
+                        <button class="btn-icon plugin-edit-btn" data-id="${escapeHtml(plugin.id)}" title="${i18n.t('actions.edit')}">
                             <i class="ph ph-pencil-simple"></i>
                         </button>
-                        <button class="btn-icon text-danger plugin-delete-btn" data-id="${plugin.id}" title="${i18n.t('actions.delete')}">
+                        <button class="btn-icon text-danger plugin-delete-btn" data-id="${escapeHtml(plugin.id)}" title="${i18n.t('actions.delete')}">
                             <i class="ph ph-trash"></i>
                         </button>
                     </div>
@@ -989,12 +966,13 @@ export class UI {
 
         if (!container) return;
 
-        if (!schema || !schema.fields) {
+        const configFields = schema?.fields?.find((field: any) => field.config)?.config?.fields;
+        if (!Array.isArray(configFields)) {
             container.innerHTML = `
                 <div class="plugin-config-group">
                     <label>${i18n.t('plugins.config') || 'Configuração JSON'}</label>
-                    <textarea id="pluginConfigJson" class="form-control font-monospace" 
-                        style="height: 200px;">${JSON.stringify(plugin?.config || {}, null, 2)}</textarea>
+                    <textarea id="pluginConfigJson" class="form-control font-monospace"
+                        style="height: 200px;">${escapeHtml(JSON.stringify(plugin?.config || {}, null, 2))}</textarea>
                 </div>
             `;
             return;
@@ -1003,8 +981,8 @@ export class UI {
         const renderField = (fieldName: string, meta: any, currentPath: string, currentValue: any): string => {
             const fieldId = `plg_${currentPath.replace(/\./g, '_')}`;
             const required = meta.required ? '<span class="text-danger">*</span>' : '';
-            const help = meta.description 
-                ? `<small class="text-muted" style="display: block; margin-top: 4px; font-size: 0.75rem;"><i class="ph ph-info"></i> ${escapeHtml(meta.description)}</small>` 
+            const help = meta.description
+                ? `<small class="text-muted" style="display: block; margin-top: 4px; font-size: 0.75rem;"><i class="ph ph-info"></i> ${escapeHtml(meta.description)}</small>`
                 : '';
 
             if (meta.type === 'record') {
@@ -1015,7 +993,7 @@ export class UI {
                 recordFields.forEach((subFieldObj: any) => {
                     const [subName, subMeta] = Object.entries(subFieldObj)[0] as [string, any] || [null, null];
                     if (!subName || !subMeta) return;
-                    const subValue = currentValue?.[subName] ?? subMeta.default ?? '';
+                    const subValue = Object.prototype.hasOwnProperty.call(currentValue ?? {}, subName) ? currentValue[subName] : subMeta.default;
                     recHtml += renderField(subName, subMeta, `${currentPath}.${subName}`, subValue);
                 });
                 recHtml += `</div>`;
@@ -1023,37 +1001,51 @@ export class UI {
             }
 
             let html = `<div class="plugin-config-group" style="${currentPath.includes('.') ? 'margin-left: 20px; border-left: 2px solid rgba(255,255,255,0.05); padding-left: 10px;' : ''}">`;
-            html += `<label>${escapeHtml(fieldName)} ${required}</label>`;
+            html += `<label for="${escapeHtml(fieldId)}">${escapeHtml(fieldName)} ${required}</label>`;
 
-            if (meta.type === 'boolean') {
+            if (meta.type === 'boolean' && currentValue == null) {
+                html += `<select class="form-control plugin-config-field" id="${escapeHtml(fieldId)}"
+                    data-field="${escapeHtml(currentPath)}" data-type="optional-boolean">
+                    <option value="">—</option><option value="true">true</option><option value="false">false</option>
+                </select>${help}`;
+            } else if (meta.type === 'boolean') {
                 html += `
                     <label class="checkbox-label">
-                        <input type="checkbox" class="plugin-config-field" 
-                            id="${fieldId}"
-                            data-field="${currentPath}" 
+                        <input type="checkbox" class="plugin-config-field"
+                            id="${escapeHtml(fieldId)}"
+                            data-field="${escapeHtml(currentPath)}"
                             data-type="boolean"
                             ${currentValue ? 'checked' : ''}>
-                        ${meta.description || i18n.t('plugins.enabled') || 'Ativo'}
+                        ${escapeHtml(meta.description || i18n.t('plugins.enabled') || 'Ativo')}
                     </label>
                 `;
             } else if (meta.type === 'number' || meta.type === 'integer') {
                 html += `
-                    <input type="number" class="form-control plugin-config-field" 
-                        id="${fieldId}"
-                        data-field="${currentPath}" 
-                        data-type="number"
-                        value="${currentValue}">
+                    <input type="number" class="form-control plugin-config-field"
+                        id="${escapeHtml(fieldId)}"
+                        data-field="${escapeHtml(currentPath)}"
+                        data-type="${escapeHtml(meta.type)}"
+                        step="${meta.type === 'integer' ? '1' : 'any'}"
+                        value="${escapeHtml(currentValue)}">
                     ${help}
                 `;
+            } else if (['map', 'foreign', 'any'].includes(meta.type)
+                || (['array', 'set'].includes(meta.type) && !['string', 'integer', 'number'].includes(meta.elements?.type))
+                || (Array.isArray(currentValue) && currentValue.some(value => typeof value === 'string' && value.includes(',')))) {
+                const value = currentValue == null ? '' : JSON.stringify(currentValue, null, 2);
+                html += `<textarea class="form-control plugin-config-field font-monospace"
+                    id="${escapeHtml(fieldId)}" data-field="${escapeHtml(currentPath)}"
+                    data-type="json" placeholder="JSON">${escapeHtml(value)}</textarea>${help}`;
             } else if (meta.type === 'array' || meta.type === 'set') {
-                const elemType = meta.elements?.type || 'string';
+                const elemType = meta.elements.type;
                 html += `
-                    <input type="text" class="form-control plugin-config-field" 
-                        id="${fieldId}"
-                        data-field="${currentPath}" 
-                        data-type="${meta.type}"
-                        data-element-type="${elemType}"
-                        value="${Array.isArray(currentValue) ? currentValue.join(', ') : currentValue}"
+                    <input type="text" class="form-control plugin-config-field"
+                        id="${escapeHtml(fieldId)}"
+                        data-field="${escapeHtml(currentPath)}"
+                        data-type="${escapeHtml(meta.type)}"
+                        data-element-type="${escapeHtml(elemType)}"
+                        data-list-present="${Array.isArray(currentValue)}"
+                        value="${escapeHtml(Array.isArray(currentValue) ? currentValue.join(', ') : currentValue)}"
                         placeholder="valor1, valor2...">
                     <small class="text-muted" style="display: block; margin-top: 4px; font-size: 0.75rem;">
                         <i class="ph ph-info"></i> ${i18n.t('plugins.list_hint') || 'Separe os valores por vírgula para campos de lista (array/set).'}
@@ -1062,22 +1054,23 @@ export class UI {
                 `;
             } else if (meta.one_of) {
                 const options = meta.one_of.map((o: any) =>
-                    `<option value="${o}" ${o === currentValue ? 'selected' : ''}>${o}</option>`
+                    `<option value="${escapeHtml(o)}" ${o === currentValue ? 'selected' : ''}>${escapeHtml(o)}</option>`
                 ).join('');
                 html += `
-                    <select class="form-control plugin-config-field" 
-                        id="${fieldId}"
-                        data-field="${currentPath}"
+                    <select class="form-control plugin-config-field"
+                        id="${escapeHtml(fieldId)}"
+                        data-field="${escapeHtml(currentPath)}"
                         data-type="select">
+                        <option value="">—</option>
                         ${options}
                     </select>
                     ${help}
                 `;
             } else {
                 html += `
-                    <input type="text" class="form-control plugin-config-field" 
-                        id="${fieldId}"
-                        data-field="${currentPath}" 
+                    <input type="text" class="form-control plugin-config-field"
+                        id="${escapeHtml(fieldId)}"
+                        data-field="${escapeHtml(currentPath)}"
                         value="${escapeHtml(currentValue)}">
                     ${help}
                 `;
@@ -1087,15 +1080,14 @@ export class UI {
         };
 
         let html = '';
-        const configFields = schema.fields.find((f: any) => f.config)?.config?.fields || schema.fields || [];
 
         configFields.forEach((fieldObj: any) => {
             const [fieldName, meta] = Object.entries(fieldObj)[0] as [string, any] || [null, null];
             if (!fieldName || !meta) return;
             if (meta.auto === true) return;
-            if (['consumer', 'route', 'service', 'protocols', 'enabled', 'id', 'created_at', 'run_on', 'ordering'].includes(fieldName)) return;
-
-            const currentValue = plugin?.config?.[fieldName] ?? meta.default ?? '';
+            const currentValue = Object.prototype.hasOwnProperty.call(plugin?.config ?? {}, fieldName)
+                ? plugin!.config[fieldName]
+                : meta.default;
             html += renderField(fieldName, meta, fieldName, currentValue);
         });
 
@@ -1158,7 +1150,8 @@ export class UI {
         const data: any = {};
         if (type === 'basic-auth') {
             data.username = (document.getElementById('cred_username') as HTMLInputElement).value;
-            data.password = (document.getElementById('cred_password') as HTMLInputElement).value;
+            const password = (document.getElementById('cred_password') as HTMLInputElement).value;
+            if (password) data.password = password;
         } else if (type === 'key-auth') {
             const k = (document.getElementById('cred_key') as HTMLInputElement).value;
             if (k) data.key = k;
@@ -1190,9 +1183,7 @@ export class UI {
 
         if (type === 'basic-auth') {
             const u = document.getElementById('cred_username') as HTMLInputElement;
-            const p = document.getElementById('cred_password') as HTMLInputElement;
             if (u) u.value = data.username || '';
-            if (p) p.value = data.password || '';
         } else if (type === 'key-auth') {
             const k = document.getElementById('cred_key') as HTMLInputElement;
             if (k) k.value = data.key || '';

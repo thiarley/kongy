@@ -1,52 +1,53 @@
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from app.middleware.auth import get_current_user
-from app.kong.client import get_kong_client
 
-router = APIRouter(prefix="/system", tags=["System"])
+from app.config import settings
+from app.kong.client import KongClient, get_kong_client, kong_write_lock
+from app.middleware.auth import get_current_admin
+
+
+router = APIRouter(prefix="/system", tags=["System"], dependencies=[Depends(get_current_admin)])
+
+
+def allowed_admin_url(value: str) -> str:
+    url = value.rstrip("/")
+    try:
+        parts = urlsplit(url)
+        valid = (parts.scheme in {"http", "https"} and parts.hostname and parts.username is None
+                 and parts.password is None and not parts.query and not parts.fragment
+                 and not any(char.isspace() or char in "\\?#" for char in url))
+        if parts.port == 0:
+            valid = False
+    except ValueError:
+        valid = False
+    permitted = [settings.KONG_ADMIN_URL, *settings.KONG_ALLOWED_ADMIN_URLS]
+    if not valid or url not in {item.rstrip("/") for item in permitted}:
+        raise ValueError("Kong Admin API URL must match a configured destination")
+    return url
+
 
 class ConnectionConfig(BaseModel):
     kong_admin_url: str
 
+
 @router.get("/config/connection")
-async def get_connection_config(user: dict = Depends(get_current_user)):
-    """Get current Kong Admin API connection settings."""
-    client = get_kong_client()
-    return {"kong_admin_url": client.base_url}
+async def get_connection_config():
+    return {"kong_admin_url": get_kong_client().base_url}
+
 
 @router.post("/config/connection")
-async def update_connection_config(
-        config: ConnectionConfig, 
-        user: dict = Depends(get_current_user)
-    ):
-    """
-    Update Kong Admin API connection URL.
-    Validates connection before applying.
-    Reverts if validation fails.
-    """
-    client = get_kong_client()
-    
-    # Store original URL for rollback
-    original_url = client.base_url
-    
+async def update_connection_config(config: ConnectionConfig):
     try:
-        # Apply new config
-        new_url = config.kong_admin_url.rstrip("/")
-        client.configure(new_url)
-        
-        # Test connection (GET /)
-        status = await client.get_status()
-        
-        if status.get("error"):
-             raise Exception(status.get("details", {}).get("message", "Connection refused"))
-             
-        return {
-            "message": "Connection updated successfully", 
-            "kong_version": status.get("version", "unknown"),
-            "url": new_url
-        }
-        
-    except Exception as e:
-        # Rollback
-        client.configure(original_url)
-        raise HTTPException(status_code=400, detail=f"Failed to connect to Kong at {config.kong_admin_url}: {str(e)}")
+        url = allowed_admin_url(config.kong_admin_url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    async with kong_write_lock:
+        candidate = KongClient(url)
+        result = await candidate.get_status()
+        if result.get("error") or not isinstance(result.get("version"), str):
+            raise HTTPException(400, "Could not verify Kong at the configured destination")
+        get_kong_client().configure(url)
+    return {"message": "Connection updated successfully", "kong_version": result["version"], "url": url}

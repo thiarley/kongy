@@ -80,7 +80,6 @@ export async function loadCertificatesView(ui: UI, callbacks: CertificatesViewCa
 }
 
 export async function handleEditCertificate(ui: UI, id: string, callbacks: CertificatesViewCallbacks) {
-    ui.openModal('certificateModal');
     document.getElementById('certificateModalTitle')!.innerText = `${i18n.t('actions.edit')} ${i18n.t('certificates.title')}`;
     (document.getElementById('certificate_id') as HTMLInputElement).value = id;
 
@@ -92,6 +91,7 @@ export async function handleEditCertificate(ui: UI, id: string, callbacks: Certi
         (document.getElementById('certificate_snis') as HTMLInputElement).value = (cert.snis || []).join(', ');
         (document.getElementById('certificate_tags') as HTMLInputElement).value = (cert.tags || []).join(', ');
 
+        ui.openModal('certificateModal');
         const saveBtn = document.getElementById('saveCertificateBtn') as HTMLElement | null;
         if (saveBtn) {
             saveBtn.onclick = () => runAction(async () => {
@@ -120,7 +120,6 @@ export async function handleEditCertificate(ui: UI, id: string, callbacks: Certi
         }
     } catch (e: any) {
         showToast(`${i18n.t('messages.error')}: ${e.message}`, 'error');
-        ui.closeModal('certificateModal');
     }
 }
 

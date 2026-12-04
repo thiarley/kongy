@@ -43,7 +43,7 @@ function renderUpstreams(ui: UI, callbacks: UpstreamsViewCallbacks) {
             tr.innerHTML = `
                 <td class="fw-bold">${escapeHtml(u.name)}</td>
                 <td>${escapeHtml(u.algorithm)}</td>
-                <td>${u.slots}</td>
+                <td>${escapeHtml(u.slots)}</td>
                 <td>-</td>
                 <td>
                     <button class="btn-icon text-primary upstream-targets" title="${i18n.t('actions.manage_targets')}"><i class="ph ph-crosshair"></i></button>
@@ -80,13 +80,11 @@ export async function loadUpstreamsView(ui: UI, callbacks: UpstreamsViewCallback
         lastUpstreams = data.data || [];
         renderUpstreams(ui, callbacks);
     } catch (e: any) {
-        showToast(`${i18n.t('messages.error')}: ${e.message}`, 'error');
+        showToast(`${i18n.t('messages.error')}: ${escapeHtml(e.message)}`, 'error');
     }
 }
 
 export async function handleEditUpstream(ui: UI, id: string, callbacks: UpstreamsViewCallbacks) {
-    ui.openModal('upstreamModal');
-
     try {
         const u: any = await api.fetchKong('GET', `/upstreams/${id}`);
 
@@ -95,6 +93,7 @@ export async function handleEditUpstream(ui: UI, id: string, callbacks: Upstream
         (document.getElementById('upstream_slots') as HTMLInputElement).value = u.slots || 10000;
         (document.getElementById('upstream_tags') as HTMLInputElement).value = (u.tags || []).join(', ');
 
+        ui.openModal('upstreamModal');
         const saveBtn = document.getElementById('saveUpstreamBtn');
         if (saveBtn) {
             saveBtn.onclick = () => runAction(async () => {
@@ -109,6 +108,11 @@ export async function handleEditUpstream(ui: UI, id: string, callbacks: Upstream
 
                 await api.updateUpstream(id, {
                     name, algorithm, slots,
+                    ...(algorithm === 'consistent-hashing' && (!u.hash_on || u.hash_on === 'none')
+                        ? { hash_on: 'ip' }
+                        : {}),
+                    ...(algorithm === 'round-robin' ? { hash_on: 'none' } : {}),
+                    ...(algorithm !== 'consistent-hashing' ? { hash_fallback: 'none' } : {}),
                     tags: tags ? tags.split(',').map(t => t.trim()) : []
                 });
                 ui.closeModal('upstreamModal');
@@ -117,7 +121,7 @@ export async function handleEditUpstream(ui: UI, id: string, callbacks: Upstream
             }, { button: saveBtn });
         }
     } catch (e: any) {
-        showToast(`${i18n.t('messages.error')}: ${e.message}`, 'error');
+        showToast(`${i18n.t('messages.error')}: ${escapeHtml(e.message)}`, 'error');
     }
 }
 
@@ -147,6 +151,7 @@ export function handleAddUpstream(ui: UI, callbacks: UpstreamsViewCallbacks) {
                 name,
                 slots: parseInt(slots) || 10000,
                 algorithm: algorithm || 'round-robin',
+                ...(algorithm === 'consistent-hashing' ? { hash_on: 'ip' } : {}),
                 tags
             });
             ui.closeModal('upstreamModal');
@@ -185,23 +190,23 @@ export async function loadTargetsView(ui: UI, upstreamId: string, upstreamName: 
             } else {
                 tbody.innerHTML = targets.map((t: any) => `
                 <tr>
-                    <td>${t.target}</td>
-                    <td>${t.weight}</td>
-                    <td>${(t.tags || []).join(', ')}</td>
+                    <td>${escapeHtml(t.target)}</td>
+                    <td>${escapeHtml(t.weight)}</td>
+                    <td>${escapeHtml((t.tags || []).join(', '))}</td>
                     <td>
                         <span class="badge ${t.health === 'HEALTHY' ? 'badge-success' : t.health === 'UNHEALTHY' ? 'badge-danger' : 'badge-warning'}">
-                            ${t.health || 'UNKNOWN'}
+                            ${escapeHtml(t.health || 'UNKNOWN')}
                         </span>
                     </td>
                     <td>
-                        <button class="btn-icon text-danger target-del" data-id="${t.id}"><i class="ph ph-trash"></i></button>
+                        <button class="btn-icon text-danger target-del" data-id="${escapeHtml(t.id)}"><i class="ph ph-trash"></i></button>
                     </td>
                 </tr>
             `).join('');
 
                 tbody.querySelectorAll('.target-del').forEach((btn: any) => {
                     btn.onclick = async () => {
-                        if (confirm(i18n.t('upstreams.delete_target_confirm'))) {
+                        if (await confirmAction(i18n.t('upstreams.delete_target_confirm'))) {
                             await runAction(async () => {
                                 await api.deleteUpstreamTarget(upstreamId, btn.dataset.id);
                                 await loadTargetsView(ui, upstreamId, upstreamName);
@@ -212,14 +217,14 @@ export async function loadTargetsView(ui: UI, upstreamId: string, upstreamName: 
             }
         }
     } catch (e: any) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="text-danger">${e.message}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="text-danger">${escapeHtml(e.message)}</td></tr>`;
     }
 }
 
 export async function handleAddTarget(ui: UI) {
     const upstreamId = (document.getElementById('targets_upstream_id') as HTMLInputElement).value;
     const target = (document.getElementById('target_target') as HTMLInputElement).value;
-    const weight = (document.getElementById('target_weight') as HTMLInputElement).value;
+    const weight = (document.getElementById('target_weight') as HTMLInputElement).valueAsNumber;
     const tags = (document.getElementById('target_tags') as HTMLInputElement).value;
 
     if (!upstreamId || !target) {
@@ -230,7 +235,7 @@ export async function handleAddTarget(ui: UI) {
     await runAction(async () => {
         await api.addUpstreamTarget(upstreamId, {
             target,
-            weight: parseInt(weight) || 100,
+            weight: Number.isNaN(weight) ? 100 : weight,
             tags: tags ? tags.split(',').map(t => t.trim()) : []
         });
         const nameEl = document.getElementById('targetsModalUpstreamName');

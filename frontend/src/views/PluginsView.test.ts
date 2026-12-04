@@ -42,6 +42,11 @@ describe('PluginsView', () => {
             <input class="plugin-config-field" data-field="response_code" data-type="array" data-element-type="integer" value="200, 301, 404">
             <input class="plugin-config-field" data-field="request_method" data-type="array" data-element-type="string" value="GET, HEAD">
             <input class="plugin-config-field" data-field="memory.dictionary_name" value="kong_db_cache">
+            <input class="plugin-config-field" data-field="absent_number" data-type="number" value="">
+            <input class="plugin-config-field" data-field="absent_methods" data-type="set" data-list-present="false">
+            <input class="plugin-config-field" data-field="float_set" data-type="set" data-element-type="number" value="0, 0.5">
+            <textarea class="plugin-config-field" data-field="headers" data-type="json">{"x-test":"value"}</textarea>
+            <textarea class="plugin-config-field" data-field="entries" data-type="json">[{"profile":"reader"}]</textarea>
             <button id="savePluginConfigBtn">Save</button>
         `;
         document.body.appendChild(modal);
@@ -69,5 +74,10 @@ describe('PluginsView', () => {
         expect(payload.config.response_code).toEqual([200, 301, 404]);
         expect(payload.config.request_method).toEqual(['GET', 'HEAD']);
         expect(payload.config.memory).toEqual({ dictionary_name: 'kong_db_cache' });
+        expect(payload.config.absent_number).toBeUndefined();
+        expect(payload.config.absent_methods).toBeUndefined();
+        expect(payload.config.float_set).toEqual([0, 0.5]);
+        expect(payload.config.headers).toEqual({ 'x-test': 'value' });
+        expect(payload.config.entries).toEqual([{ profile: 'reader' }]);
     });
 });

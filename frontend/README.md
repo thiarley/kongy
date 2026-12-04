@@ -42,7 +42,7 @@ frontend/
 
 ### Pré-requisitos
 
-- Node.js 18+ 
+- Node.js 22 LTS (22.12 ou mais recente)
 - npm ou yarn
 
 ### Instalação
@@ -111,7 +111,7 @@ export default defineConfig({
 ### Desenvolvimento
 
 ```dockerfile
-FROM node:18-alpine AS dev
+FROM node:22-alpine AS dev
 WORKDIR /app
 COPY package*.json ./
 RUN npm install

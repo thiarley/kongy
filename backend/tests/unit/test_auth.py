@@ -148,3 +148,25 @@ class TestAuthProtection:
         data = response.json()
         assert data["username"] == "testuser"
         assert data["role"] == "admin"
+
+
+def test_connection_and_proxy_require_admin(client, auth_headers, clean_storage):
+    clean_storage._users["testuser"]["role"] = "user"
+    assert client.get("/api/kong/routes", headers=auth_headers).status_code == 403
+    assert client.get("/api/system/config/connection", headers=auth_headers).status_code == 403
+    assert client.post("/api/kong/route-import/preview", json={}, headers=auth_headers).status_code == 403
+
+
+def test_configuration_refuses_unlisted_url(client, auth_headers):
+    response = client.post("/api/system/config/connection", headers=auth_headers,
+                           json={"kong_admin_url": "http://unlisted.example:8001"})
+    assert response.status_code == 400
+
+
+def test_password_change_revokes_previous_token(client, auth_headers):
+    changed = client.post("/api/auth/change-password", headers=auth_headers,
+                          json={"old_password": "testpass123", "new_password": "new-test-pass456"})
+    assert changed.status_code == 200
+    assert client.get("/api/auth/me", headers=auth_headers).status_code == 401
+    new_token = client.post("/api/auth/login", data={"username": "testuser", "password": "new-test-pass456"}).json()["access_token"]
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_token}"}).status_code == 200

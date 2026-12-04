@@ -1,13 +1,19 @@
 import { API_BASE, METHODS, STORAGE_KEYS, ERROR_MESSAGES } from '../utils/constants';
 import { auth } from './auth';
 import type {
-    Service, Route, Consumer, Plugin, Upstream, Target, Certificate, SNI, ApiResponse
+    Service, Route, Consumer, Plugin, Upstream, Target, Certificate, SNI, ApiResponse, RoutePluginSummary
 } from '../types/kong';
+
+interface PluginCatalog {
+    enabled_plugins: string[];
+    preferred_plugins: string[];
+}
 
 class API {
     private serviceId: string;
-    private _pluginsCache: string[] | null = null;
+    private _pluginsCache: PluginCatalog | null = null;
     private _pluginsCacheTime: number = 0;
+    private connectionVersion = 0;
     private _cacheTimeout: number = 5 * 60 * 1000; // 5 min
 
     constructor() {
@@ -92,12 +98,12 @@ class API {
 
             const data = await this.parseResponse(response);
 
-            if (!response.ok || data.error) {
-                const message = data.detail ||
-                    data.message ||
-                    data.raw ||
-                    data.details?.message ||
-                    (typeof data.details === 'string' ? data.details : null) ||
+            if (!response.ok || data?.error) {
+                const message = (typeof data?.detail === 'string' ? data.detail : data?.detail?.[0]?.msg) ||
+                    data?.message ||
+                    data?.raw ||
+                    data?.details?.message ||
+                    (typeof data?.details === 'string' ? data.details : null) ||
                     ERROR_MESSAGES.UNKNOWN_ERROR;
                 throw new Error(message);
             }
@@ -117,20 +123,30 @@ class API {
     private async fetchAllPages<T>(endpoint: string): Promise<ApiResponse<T>> {
         const items: T[] = [];
         let nextEndpoint = endpoint;
+        const seen = new Set<string>();
 
         while (nextEndpoint) {
-            const response = await this.fetchKong(METHODS.GET, nextEndpoint);
-            items.push(...(response.data || []));
-
-            if (!response.next) {
-                break;
+            if (seen.has(nextEndpoint) || seen.size >= 1000) {
+                throw new Error(ERROR_MESSAGES.UNKNOWN_ERROR);
             }
+            seen.add(nextEndpoint);
+            const response = await this.fetchKong(METHODS.GET, nextEndpoint);
+            if (!Array.isArray(response?.data)) throw new Error(ERROR_MESSAGES.UNKNOWN_ERROR);
+            items.push(...response.data);
+            if (!response.next) break;
 
-            try {
-                const nextUrl = new URL(response.next);
-                nextEndpoint = `${nextUrl.pathname}${nextUrl.search}`;
-            } catch {
-                nextEndpoint = response.next;
+            const next = new URL(response.next, 'http://kong.local');
+            const offset = next.searchParams.get('offset');
+            if (offset) {
+                const params = new URLSearchParams(endpoint.split('?')[1]);
+                params.set('offset', offset);
+                nextEndpoint = `${endpoint.split('?')[0]}?${params}`;
+            } else {
+                // Compatibility with pagination links from older proxies.
+                if (next.pathname !== endpoint.split('?')[0] || !next.search) {
+                    throw new Error(ERROR_MESSAGES.UNKNOWN_ERROR);
+                }
+                nextEndpoint = `${next.pathname}${next.search}`;
             }
         }
 
@@ -160,6 +176,10 @@ class API {
     }
 
     // ==================== Routes ====================
+
+    async getRouteInventory(serviceId: string): Promise<{ routes: Route[]; plugins: RoutePluginSummary[] | null }> {
+        return this.fetchKong(METHODS.GET, `/route-inventory/${encodeURIComponent(serviceId)}`);
+    }
 
     async getRoutes(): Promise<ApiResponse<Route>> {
         if (!this.serviceId) return { data: [] }; // Optionally throw
@@ -201,7 +221,8 @@ class API {
         if (routeId) endpoint = `/routes/${routeId}/plugins`;
         else if (serviceId) endpoint = `/services/${serviceId}/plugins`;
 
-        return this.fetchAllPages<Plugin>(endpoint);
+        const response = await this.fetchAllPages<Plugin>(endpoint);
+        return { ...response, data: this.sortPreferredPlugins(response.data) };
     }
 
     async getAllPlugins(): Promise<ApiResponse<Plugin>> {
@@ -212,28 +233,33 @@ class API {
         return this.fetchKong(METHODS.GET, `/schemas/plugins/${pluginName}`);
     }
 
-    async getAvailablePlugins(forceRefresh = false) {
+    private sortPreferredPlugins(plugins: Plugin[]): Plugin[] {
+        const preferred = this._pluginsCache?.preferred_plugins;
+        if (!preferred?.length) return plugins;
+        const ranks = new Map(preferred.map((name, index) => [name, index]));
+        const rank = (plugin: Plugin) => ranks.get(plugin.name) ?? ranks.size;
+        return [...plugins].sort((first, second) => rank(first) - rank(second));
+    }
+
+    async getAvailablePlugins(forceRefresh = false): Promise<PluginCatalog> {
         const now = Date.now();
-        if (!forceRefresh && this._pluginsCache && (now - this._pluginsCacheTime) < this._cacheTimeout) {
-            return { enabled_plugins: this._pluginsCache };
+        if (!forceRefresh && this._pluginsCache && now - this._pluginsCacheTime < this._cacheTimeout) {
+            return this._pluginsCache;
         }
 
+        const connectionVersion = this.connectionVersion;
         try {
-            const response = await this.fetchKong(METHODS.GET, '/plugins/enabled');
-            let plugins: string[] = [];
-
-            if (response.enabled_plugins) {
-                plugins = response.enabled_plugins;
-            } else if (response.data?.enabled_plugins) {
-                plugins = response.data.enabled_plugins;
+            const catalog: PluginCatalog = await this.fetchKong(METHODS.GET, '/plugin-catalog');
+            if (connectionVersion === this.connectionVersion) {
+                this._pluginsCache = catalog;
+                this._pluginsCacheTime = now;
             }
-
-            this._pluginsCache = plugins.sort();
-            this._pluginsCacheTime = now;
-            return { enabled_plugins: this._pluginsCache };
-        } catch (e) {
-            // Fallback
-            return { enabled_plugins: ['rate-limiting', 'cors', 'key-auth', 'basic-auth', 'jwt'] };
+            return catalog;
+        } catch {
+            return {
+                enabled_plugins: ['rate-limiting', 'cors', 'key-auth', 'basic-auth', 'jwt'],
+                preferred_plugins: []
+            };
         }
     }
 
@@ -264,7 +290,8 @@ class API {
     }
 
     async getConsumerPlugins(consumerId: string): Promise<ApiResponse<Plugin>> {
-        return this.fetchKong(METHODS.GET, `/consumers/${consumerId}/plugins`);
+        const response = await this.fetchAllPages<Plugin>(`/consumers/${consumerId}/plugins`);
+        return { ...response, data: this.sortPreferredPlugins(response.data) };
     }
 
     async createConsumerPlugin(consumerId: string, pluginName: string, config = {}) {
@@ -325,7 +352,7 @@ class API {
     }
 
     async getUpstreamTargets(upstreamId: string): Promise<ApiResponse<Target>> {
-        return this.fetchKong(METHODS.GET, `/upstreams/${upstreamId}/targets`);
+        return this.fetchAllPages<Target>(`/upstreams/${upstreamId}/targets`);
     }
 
     async addUpstreamTarget(upstreamId: string, data: Partial<Target>) {
@@ -341,7 +368,7 @@ class API {
     }
 
     async getUpstreamHealth(upstreamId: string) {
-        return this.fetchKong(METHODS.GET, `/upstreams/${upstreamId}/health`);
+        return this.fetchAllPages<Target>(`/upstreams/${upstreamId}/health`);
     }
 
     // ==================== Service Routes ====================
@@ -370,7 +397,7 @@ class API {
     // ==================== Node Status / Dashboard ====================
 
     async getNodeStatus() {
-        return this.fetchKong(METHODS.GET, '/');
+        return this.fetchKong(METHODS.GET, '/status');
     }
 
     async getNodeInfo() {
@@ -396,6 +423,8 @@ class API {
             const error = await res.json();
             throw new Error(error.detail || 'Failed to update connection');
         }
+        this.connectionVersion++;
+        this._pluginsCache = null;
         return res.json();
     }
 
@@ -407,7 +436,7 @@ class API {
 
     // ACLs
     async getConsumerAcls(consumerId: string) {
-        return this.fetchKong(METHODS.GET, `/consumers/${consumerId}/acls`);
+        return this.fetchAllPages(`/consumers/${consumerId}/acls`);
     }
 
     async addConsumerAcl(consumerId: string, group: string) {
@@ -425,7 +454,7 @@ class API {
     // Credentials
     async getConsumerCredentials(consumerId: string, plugin: string) {
         // e.g. /consumers/{id}/basic-auth
-        return this.fetchKong(METHODS.GET, `/consumers/${consumerId}/${plugin}`);
+        return this.fetchAllPages(`/consumers/${consumerId}/${plugin}`);
     }
 
     async createConsumerCredential(consumerId: string, plugin: string, data: any) {

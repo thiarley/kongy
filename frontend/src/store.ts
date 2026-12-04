@@ -1,9 +1,9 @@
-import { Route, Consumer, Plugin } from './types/kong';
+import { Route, Consumer, RoutePluginSummary } from './types/kong';
 
 interface State {
     routes: (Route & { source?: string, raw?: any })[];
     consumers: Consumer[];
-    plugins: Plugin[];
+    plugins: RoutePluginSummary[];
     enabledPlugins: string[];
 
     // Selection
@@ -11,6 +11,7 @@ interface State {
 
     // UI State
     isLoading: boolean;
+    routePluginsAvailable: boolean;
     currentView: string;
 
     // Filters
@@ -25,6 +26,8 @@ interface State {
 class Store {
     public state: State;
     private listeners: Function[];
+    private pluginsByRoute = new Map<string, RoutePluginSummary[]>();
+    private serviceId = '';
     public sortKey: string = 'created_at';
     public sortOrder: 'asc' | 'desc' = 'desc';
 
@@ -38,6 +41,7 @@ class Store {
             selectedRoutes: new Set(),
 
             isLoading: false,
+            routePluginsAvailable: true,
             currentView: 'routes',
 
             filters: {
@@ -72,28 +76,50 @@ class Store {
         this.notify();
     }
 
-    setRoutes(routes: Route[]) {
-        this.state.routes = routes.map(r => ({
-            ...r,
-            source: (r as any).source || 'remote',
-            raw: (r as any).raw || r
+    private replaceRoutes(routes: Route[]) {
+        this.state.routes = routes.map(route => ({
+            ...route,
+            source: route.source || 'remote',
+            raw: route.raw || route
         }));
         this.state.selectedRoutes.clear();
+    }
+
+    setRoutes(routes: Route[]) {
+        this.replaceRoutes(routes);
         this.notify();
     }
 
+    beginRoutesRefresh(serviceId: string) {
+        if (serviceId !== this.serviceId) {
+            this.serviceId = serviceId;
+            this.replaceRoutes([]);
+            this.indexPlugins([]);
+            this.state.routePluginsAvailable = true;
+        }
+        this.setLoading(true);
+    }
+
+    setRoutesAndPlugins(routes: Route[], plugins: RoutePluginSummary[] | null) {
+        this.replaceRoutes(routes);
+        this.state.routePluginsAvailable = plugins !== null;
+        this.indexPlugins(plugins || []);
+        this.setLoading(false);
+    }
+
     addRoute(route: Route) {
-        this.state.routes.push({
+        this.state.routes = [...this.state.routes, {
             ...route,
             source: (route as any).source || 'local',
             raw: (route as any).raw || route
-        });
+        }];
         this.notify();
     }
 
     updateRoute(routeId: string, updates: Partial<Route>) {
         const index = this.state.routes.findIndex(r => r.id === routeId);
         if (index !== -1) {
+            this.state.routes = [...this.state.routes];
             this.state.routes[index] = {
                 ...this.state.routes[index],
                 ...(updates as any).raw || updates,
@@ -185,8 +211,20 @@ class Store {
         this.notify();
     }
 
-    setPlugins(plugins: Plugin[]) {
+    private indexPlugins(plugins: RoutePluginSummary[]) {
         this.state.plugins = plugins;
+        this.pluginsByRoute.clear();
+        for (const plugin of plugins) {
+            if (!plugin.route) continue;
+            const routePlugins = this.pluginsByRoute.get(plugin.route.id) || [];
+            routePlugins.push(plugin);
+            this.pluginsByRoute.set(plugin.route.id, routePlugins);
+        }
+    }
+
+    setPlugins(plugins: RoutePluginSummary[]) {
+        this.state.routePluginsAvailable = true;
+        this.indexPlugins(plugins);
         this.notify();
     }
 
@@ -195,10 +233,9 @@ class Store {
         this.notify();
     }
 
-    getRoutePlugins(routeId: string) {
-        return this.state.plugins.filter(p =>
-            p.route && p.route.id === routeId && p.enabled
-        );
+    getRoutePlugins(routeId: string, includeDisabled = false) {
+        const plugins = this.pluginsByRoute.get(routeId) || [];
+        return includeDisabled ? plugins : plugins.filter(plugin => plugin.enabled);
     }
 
     setFilter(key: keyof State['filters'], value: any) {
@@ -207,7 +244,7 @@ class Store {
     }
 
     setSearchFilter(term: string) {
-        this.state.filters.search = term.toLowerCase();
+        this.state.filters.search = term.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
         this.notify();
     }
 
@@ -243,13 +280,17 @@ class Store {
                     r.id || '',
                     (raw.paths || []).join(' '),
                     (raw.methods || []).join(' '),
-                    (raw.tags || []).join(' ')
-                ].join(' ').toLowerCase();
+                    (raw.tags || []).join(' '),
+                    (raw.hosts || []).join(' '),
+                    raw.expression || '',
+                    this.getRoutePlugins(r.id, true).map(plugin => plugin.name).join(' ')
+                ].join(' ').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
                 if (!searchableText.includes(search)) return false;
             }
 
-            if (method && raw.methods && !raw.methods.includes(method)) return false;
+            if (method === 'any' && raw.methods?.length) return false;
+            if (method && method !== 'any' && !raw.methods?.includes(method)) return false;
 
             if (access) {
                 const tags = raw.tags || [];
@@ -258,8 +299,8 @@ class Store {
                 if (access === 'privado' && isPublic) return false;
             }
 
-            if (hasPlugins !== null) {
-                const routePlugins = this.getRoutePlugins(r.id);
+            if (hasPlugins !== null && this.state.routePluginsAvailable) {
+                const routePlugins = this.getRoutePlugins(r.id, true);
                 if (hasPlugins && routePlugins.length === 0) return false;
                 if (!hasPlugins && routePlugins.length > 0) return false;
             }
@@ -286,6 +327,14 @@ class Store {
                 case 'hosts':
                     valA = (rawA.hosts || []).join(', ').toLowerCase();
                     valB = (rawB.hosts || []).join(', ').toLowerCase();
+                    break;
+                case 'methods':
+                    valA = (rawA.methods || []).join(', ');
+                    valB = (rawB.methods || []).join(', ');
+                    break;
+                case 'plugins':
+                    valA = this.getRoutePlugins(a.id, true).length;
+                    valB = this.getRoutePlugins(b.id, true).length;
                     break;
                 case 'strip_path':
                     valA = rawA.strip_path !== false ? 1 : 0;
@@ -329,7 +378,7 @@ class Store {
             ((r as any).raw?.tags || r.tags || []).includes('publico')
         ).length;
         const withPlugins = routes.filter(r =>
-            this.getRoutePlugins(r.id).length > 0
+            this.getRoutePlugins(r.id, true).length > 0
         ).length;
 
         return {

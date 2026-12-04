@@ -199,6 +199,11 @@ export class App {
             return;
         }
 
+        if (view === 'dashboard') {
+            await this.loadDashboard();
+            return;
+        }
+
         if (view === 'consumers') {
             await this.loadConsumersView();
             return;
@@ -279,6 +284,10 @@ export class App {
         bindRouteCallbacks(this.ui);
         bindPluginCallbacks(this.ui);
 
+        document.getElementById('refreshDashboardBtn')?.addEventListener('click', event => {
+            void runAction(() => this.loadDashboard(), { button: event.currentTarget as HTMLElement });
+        });
+
         // --- Service Actions ---
         document.getElementById('addServiceBtn')?.addEventListener('click', () => {
             handleAddService(this.ui, serviceCallbacks);
@@ -294,8 +303,8 @@ export class App {
         document.getElementById('addRouteBtn')?.addEventListener('click', () => {
             handleAddRoute(this.ui);
         });
-        document.getElementById('exportRoutesBtn')?.addEventListener('click', () => {
-            handleExportRoutes();
+        document.getElementById('exportRoutesBtn')?.addEventListener('click', event => {
+            void runAction(handleExportRoutes, { button: event.currentTarget as HTMLElement });
         });
         document.getElementById('loadFileBtn')?.addEventListener('click', () => {
             document.getElementById('routeFileInput')?.click();
@@ -318,7 +327,7 @@ export class App {
 
         // --- Route Table Sorting ---
         document.querySelectorAll('#routesTable th.sortable').forEach(th => {
-            th.addEventListener('click', () => {
+            th.querySelector('button')?.addEventListener('click', () => {
                 const key = th.getAttribute('data-sort');
                 if (key) {
                     store.setSort(key);
@@ -354,6 +363,23 @@ export class App {
         document.getElementById('routeSearch')?.addEventListener('input', (e) => {
             store.setSearchFilter((e.target as HTMLInputElement).value);
         });
+        document.getElementById('routeMethodFilter')?.addEventListener('change', event => {
+            store.setFilter('method', (event.target as HTMLSelectElement).value || null);
+        });
+        document.getElementById('routePluginFilter')?.addEventListener('change', event => {
+            const value = (event.target as HTMLSelectElement).value;
+            store.setFilter('hasPlugins', value ? value === 'yes' : null);
+        });
+        document.getElementById('clearRouteFilters')?.addEventListener('click', () => {
+            for (const id of ['routeSearch', 'routeMethodFilter', 'routePluginFilter']) {
+                (document.getElementById(id) as HTMLInputElement | HTMLSelectElement).value = '';
+            }
+            store.clearFilters();
+            document.getElementById('routeSearch')?.focus();
+        });
+        document.getElementById('clearRouteSelection')?.addEventListener('click', () => store.clearSelection());
+        document.getElementById('previousRoutePage')?.addEventListener('click', () => this.ui.changeRoutePage(-1));
+        document.getElementById('nextRoutePage')?.addEventListener('click', () => this.ui.changeRoutePage(1));
         document.getElementById('consumerSearch')?.addEventListener('input', () => {
             this.ui.renderConsumers(store.state.consumers);
         });
@@ -499,25 +525,6 @@ export class App {
             }, { button });
         });
 
-        document.getElementById('saveConsumerDetailsBtn')?.addEventListener('click', async (event) => {
-            const consumer = getCurrentConsumer();
-            if (!consumer) return;
-
-            const button = event.currentTarget as HTMLElement;
-            const username = (document.getElementById('edit_consumer_username') as HTMLInputElement)?.value;
-            const custom_id = (document.getElementById('edit_consumer_custom_id') as HTMLInputElement)?.value;
-            const tags = (document.getElementById('edit_consumer_tags') as HTMLInputElement)?.value;
-
-            await runAction(async () => {
-                await api.updateConsumer(consumer.id, {
-                    username: username || undefined,
-                    custom_id: custom_id || undefined,
-                    tags: tags ? tags.split(',').map(t => t.trim()) : []
-                });
-                showToast(i18n.t('consumers.update_success'), 'success');
-            }, { button });
-        });
-
         document.getElementById('addConsumerPluginBtn')?.addEventListener('click', () => {
             const consumer = getCurrentConsumer();
             if (!consumer) return;
@@ -565,6 +572,8 @@ export class App {
                 await api.updateConnectionConfig(url);
                 showToast(i18n.t('messages.connection_success'), 'success');
                 this.ui.closeModal('settingsModal');
+                await this.updateServiceContext(null, false);
+                await this.loadServicesView();
             }, { button, errorMessage: i18n.t('messages.connection_error') });
         });
 
@@ -589,6 +598,7 @@ export class App {
                 showToast(i18n.t('auth.change_password_success'), 'success');
                 (document.getElementById('changePasswordForm') as HTMLFormElement).reset();
                 this.ui.closeModal('settingsModal');
+                auth.logout();
             }, { button });
         });
 
@@ -597,7 +607,7 @@ export class App {
         });
 
         // Modal close buttons
-        document.querySelectorAll('.modal-close, .modal .btn-secondary, .close-modal').forEach(btn => {
+        document.querySelectorAll('.modal-close, .close-modal, .modal [data-i18n="actions.cancel"]').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 const modal = btn.closest('.modal');

@@ -55,7 +55,42 @@ describe('API', () => {
             );
         });
 
-        // getRoutes test removed - similar to getServices
+        it('keeps pagination on the scoped collection from the original request', async () => {
+            vi.mocked(fetch)
+                .mockResolvedValueOnce(new Response(JSON.stringify({
+                    data: [{ id: 'r1' }], next: 'http://upstream.invalid/routes?offset=next'
+                })))
+                .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ id: 'r2' }], next: null })));
+
+            expect(await api.getServiceRoutes('service')).toEqual({ data: [{ id: 'r1' }, { id: 'r2' }] });
+            expect(fetch).toHaveBeenNthCalledWith(2, '/api/kong/services/service/routes?offset=next', expect.any(Object));
+        });
+
+        it('rejects repeated pagination links', async () => {
+            vi.mocked(fetch)
+                .mockResolvedValueOnce(new Response(JSON.stringify({ data: [], next: '/services?offset=a' })))
+                .mockResolvedValueOnce(new Response(JSON.stringify({ data: [], next: '/services?offset=a' })));
+
+            await expect(api.getServices()).rejects.toThrow();
+            expect(fetch).toHaveBeenCalledTimes(2);
+        });
+
+        it('preserves catalog order and puts preferred plugins first in associated lists', async () => {
+            const enabled = ['custom-auth', 'cors', 'key-auth'];
+            vi.mocked(fetch)
+                .mockResolvedValueOnce(new Response(JSON.stringify({
+                    enabled_plugins: enabled, preferred_plugins: ['custom-auth']
+                })))
+                .mockResolvedValueOnce(new Response(JSON.stringify({
+                    data: [{ name: 'key-auth' }, { name: 'custom-auth' }, { name: 'cors' }]
+                })));
+
+            expect((await api.getAvailablePlugins()).enabled_plugins).toEqual(enabled);
+            expect((await api.getAvailablePlugins()).enabled_plugins).toEqual(enabled);
+            expect((await api.getPlugins('route')).data.map((plugin: { name: string }) => plugin.name))
+                .toEqual(['custom-auth', 'key-auth', 'cors']);
+            expect(fetch).toHaveBeenCalledTimes(2);
+        });
 
         it('should handle 401 error', async () => {
             (global.fetch as any).mockResolvedValueOnce({

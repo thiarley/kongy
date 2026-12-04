@@ -1,7 +1,9 @@
+import Swal from 'sweetalert2';
 /**
  * Plugins View
  * Handles plugin management for routes, services and consumers
  */
+import { escapeHtml } from '../utils';
 import { api } from '../services/api';
 import { i18n } from '../services/i18n';
 import { UI } from '../ui';
@@ -9,20 +11,25 @@ import { store } from '../store';
 import { showFieldError, showToast, setBusy, getPluginIcon, runAction } from '../utils';
 import { confirmAction } from './shared';
 import { refreshRoutes } from './RoutesView';
+import { copyPluginsToRoute } from './RouteCopy';
 import { loadConsumerPlugins } from './ConsumersView';
+
+let latestPluginSelectRequest = 0;
 
 export async function populatePluginSelect() {
     const select = document.getElementById('pluginSelect') as HTMLSelectElement;
     if (!select) return;
 
-    // Get context
+    const requestId = ++latestPluginSelectRequest;
     const modal = document.getElementById('pluginsModal');
     const entityType = modal?.dataset.entityType;
-
-    select.innerHTML = `<option value="">${i18n.t('plugins.select_placeholder')}</option>`;
+    document.getElementById('copyPluginsFromRouteBtn')?.classList.toggle('hidden',
+        !modal?.dataset.entityId || !['route', 'service'].includes(entityType || ''));
+    select.replaceChildren(new Option(i18n.t('plugins.select_placeholder'), ''));
 
     try {
         const { enabled_plugins } = await api.getAvailablePlugins();
+        if (requestId !== latestPluginSelectRequest) return;
 
         let plugins = enabled_plugins || [];
 
@@ -139,8 +146,8 @@ export function handleBatchPlugin(ui: UI) {
 }
 
 export function openPluginConfigModal(ui: UI, plugin: any | null, schema: any, pluginName: string) {
-    ui.openModal('pluginConfigModal');
     ui.renderPluginConfigForm(plugin, schema, pluginName);
+    ui.openModal('pluginConfigModal');
 
     const modal = document.getElementById('pluginConfigModal');
     if (modal) {
@@ -176,55 +183,65 @@ export async function handleSavePluginConfig(ui: UI) {
     const entityId = modal.dataset.entityId || '';
     const mode = modal.dataset.mode;
 
-    // Harvest Data
-    const config: any = {};
+    const config: Record<string, any> = Object.create(null);
+    const jsonBlob = modal.querySelector<HTMLTextAreaElement>('#pluginConfigJson');
 
-    modal.querySelectorAll('.plugin-config-field').forEach((input: any) => {
-        const field = input.dataset.field;
-        const type = input.dataset.type;
-        let value: any;
-
-        if (type === 'boolean') {
-            value = input.checked;
-        } else if (type === 'number') {
-            value = parseFloat(input.value) || 0;
-        } else if (type === 'array' || type === 'set') {
-            const elementType = input.dataset.elementType;
-            const rawItems = input.value ? input.value.split(',').map((s: string) => s.trim()) : [];
-            if (elementType === 'integer' || elementType === 'number') {
-                value = rawItems.map((s: string) => parseInt(s, 10)).filter((n: any) => !isNaN(n));
-            } else {
-                value = rawItems;
-            }
-        } else {
-            value = input.value;
+    try {
+        if (jsonBlob) {
+            const parsed = JSON.parse(jsonBlob.value);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+            Object.assign(config, parsed);
         }
 
-        // Set value in config, supporting nested paths (dot notation)
-        if (field.includes('.')) {
-            const parts = field.split('.');
-            let current = config;
-            for (let i = 0; i < parts.length - 1; i++) {
-                const part = parts[i];
-                if (!current[part]) {
-                    current[part] = {};
+        for (const input of modal.querySelectorAll<HTMLInputElement>('.plugin-config-field')) {
+            const { field, type, elementType, listPresent } = input.dataset;
+            if (!field) continue;
+            const raw = input.value;
+            let value: unknown;
+
+            if (type === 'boolean') {
+                value = input.checked;
+            } else if (type === 'set' || type === 'array') {
+                if (!raw && listPresent === 'false') continue;
+                const items = raw ? raw.split(',').map(item => item.trim()) : [];
+                if (elementType === 'integer' || elementType === 'number') {
+                    const numbers = items.map(Number);
+                    if (items.some(item => !item) || numbers.some(number =>
+                        !Number.isFinite(number) || (elementType === 'integer' && !Number.isInteger(number)))) {
+                        input.focus();
+                        throw new Error();
+                    }
+                    value = numbers;
+                } else {
+                    value = items;
                 }
+            } else if (!raw) {
+                continue;
+            } else if (type === 'number' || type === 'integer') {
+                value = Number(raw);
+                if (!Number.isFinite(value) || (type === 'integer' && !Number.isInteger(value))) {
+                    input.focus();
+                    throw new Error();
+                }
+            } else if (type === 'json') {
+                value = JSON.parse(raw);
+            } else if (type === 'optional-boolean') {
+                value = raw === 'true';
+            } else {
+                value = raw;
+            }
+
+            const parts = field.split('.');
+            const property = parts.pop()!;
+            let current = config;
+            for (const part of parts) {
+                current[part] ??= Object.create(null);
                 current = current[part];
             }
-            current[parts[parts.length - 1]] = value;
-        } else {
-            config[field] = value;
+            current[property] = value;
         }
-    });
-
-    // JSON Blob fallback
-    const jsonBlob = (document.getElementById('pluginConfigJson') as HTMLTextAreaElement)?.value;
-    if (jsonBlob) {
-        try {
-            Object.assign(config, JSON.parse(jsonBlob));
-        } catch (e) {
-            return showToast(i18n.t('messages.json_invalid'), 'error');
-        }
+    } catch {
+        return showToast(i18n.t('messages.json_invalid'), 'error');
     }
 
     const payload: any = {
@@ -251,10 +268,16 @@ export async function handleSavePluginConfig(ui: UI) {
             }
 
             setBusy(modal, false);
-            showToast(i18n.t('plugins.batch_create_success', { count: success }), errors > 0 ? 'warning' : 'success');
-            ui.closeModal('pluginConfigModal');
-            ui.closeModal('pluginsModal');
-            await refreshRoutes();
+            if (errors) {
+                showToast(i18n.t('plugins.batch_create_partial', { count: success, errors }), 'warning');
+            } else {
+                showToast(i18n.t('plugins.batch_create_success', { count: success }), 'success');
+            }
+            if (success) {
+                ui.closeModal('pluginConfigModal');
+                ui.closeModal('pluginsModal');
+                await refreshRoutes();
+            }
         }, { button: saveBtn, onError: (e: any) => {
             setBusy(modal, false);
             showToast(e?.message || i18n.t('messages.error'), 'error');
@@ -264,16 +287,13 @@ export async function handleSavePluginConfig(ui: UI) {
 
     // SINGLE MODE
     if (!pluginId) {
+        if (!entityId || !pluginName) return;
         // CREATE
         if (entityType === 'route') payload.route = { id: entityId };
         else if (entityType === 'service') payload.service = { id: entityId };
         else if (entityType === 'consumer') payload.consumer = { id: entityId };
 
-        // Sanitize config - potentially leaked system fields
-        const forbidden = ['consumer', 'route', 'service', 'id', 'created_at', 'updated_at', 'enabled', 'run_on', 'protocols'];
-        if (payload.config) {
-            forbidden.forEach(k => delete payload.config[k]);
-        }
+        else return;
 
         await runAction(async () => {
             await api.createPlugin(payload);
@@ -297,7 +317,7 @@ export async function handleSavePluginConfig(ui: UI) {
             await api.updatePlugin(pluginId, { config });
             showToast(i18n.t('plugins.update_success'), 'success');
             ui.closeModal('pluginConfigModal');
-            
+
             if (entityType === 'route') {
                 await refreshRoutes();
                 const r = store.state.routes.find(x => x.id === entityId);
@@ -320,8 +340,25 @@ export async function handleCopyPlugins(ui: UI) {
 
     if (!targetId || !targetType) return;
 
-    // Get all routes for selection (excluding current if it's a route)
-    const routes = store.state.routes.filter(r => r.source === 'remote' && r.id !== targetId);
+    if (targetType === 'route') {
+        const target = store.state.routes.find(route => route.id === targetId);
+        if (target) await copyPluginsToRoute(target, async () => {
+            await refreshRoutes();
+            await loadRoutePlugins(ui, target);
+        });
+        return;
+    }
+
+    if (targetType !== 'service') return;
+    let routes;
+    try {
+        const inventory = await api.getRouteInventory(targetId);
+        if (inventory.plugins === null) throw new Error(i18n.t('route_copy.plugins_unavailable'));
+        const withPlugins = new Set(inventory.plugins.map(plugin => plugin.route?.id));
+        routes = inventory.routes.filter(route => withPlugins.has(route.id));
+    } catch (error: any) {
+        return showToast(error.message || i18n.t('messages.error'), 'error');
+    }
 
     if (routes.length === 0) {
         return showToast(i18n.t('routes.empty_state'), 'warning');
@@ -333,7 +370,6 @@ export async function handleCopyPlugins(ui: UI) {
     }, {});
 
     // Step 1: Select Source Route
-    // @ts-ignore - Swal is global
     const { value: sourceId } = await Swal.fire({
         title: i18n.t('plugins.copy_select_route_title'),
         input: 'select',
@@ -371,13 +407,13 @@ export async function handleCopyPlugins(ui: UI) {
         // Step 3: Select which plugins to copy
         const pluginListHtml = sourcePlugins.map((p: any) => `
             <div style="display: flex; align-items: center; gap: 12px; padding: 10px; margin-bottom: 8px; background: rgba(255,255,255,0.05); border-radius: 8px; text-align: left;">
-                <input type="checkbox" name="plugin_to_copy" value="${p.id}" id="chk_${p.id}" checked 
+                <input type="checkbox" name="plugin_to_copy" value="${escapeHtml(p.id)}" id="chk_${escapeHtml(p.id)}" checked
                        style="width: 20px; height: 20px; cursor: pointer; accent-color: #6366f1;">
-                <label for="chk_${p.id}" style="display: flex; align-items: center; gap: 8px; cursor: pointer; flex: 1; margin: 0;">
+                <label for="chk_${escapeHtml(p.id)}" style="display: flex; align-items: center; gap: 8px; cursor: pointer; flex: 1; margin: 0;">
                     <span style="font-size: 1.2rem;">${getPluginIcon(p.name)}</span>
                     <div style="display: flex; flex-direction: column;">
-                        <span style="font-weight: 500;">${p.name}</span>
-                        <span style="font-size: 0.75rem; color: #94a3b8;">${p.id.substring(0, 8)}...</span>
+                        <span style="font-weight: 500;">${escapeHtml(p.name)}</span>
+                        <span style="font-size: 0.75rem; color: #94a3b8;">${escapeHtml(p.id.substring(0, 8))}...</span>
                     </div>
                 </label>
             </div>
@@ -411,7 +447,7 @@ export async function handleCopyPlugins(ui: UI) {
         if (selectedIds && selectedIds.length > 0) {
             const footer = modal.querySelector('.modal-footer') as HTMLElement;
             setBusy(footer, true);
-            
+
             try {
                 const result = await api.copyPlugins(targetType, targetId, 'route', sourceId, selectedIds);
                 if (result.success) {
@@ -419,15 +455,9 @@ export async function handleCopyPlugins(ui: UI) {
                     if (result.errors && result.errors.length > 0) {
                         showToast(`${result.errors.length} falhas registradas`, 'warning');
                     }
-                    
+
                     // Refresh current view
-                    if (targetType === 'route') {
-                        await refreshRoutes();
-                        const r = store.state.routes.find(x => x.id === targetId);
-                        if (r) await loadRoutePlugins(ui, r);
-                    } else {
-                        await loadServicePlugins(ui, { id: targetId });
-                    }
+                    await loadServicePlugins(ui, { id: targetId });
                 }
             } catch (e: any) {
                 showToast(e.message, 'error');

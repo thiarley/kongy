@@ -6,7 +6,8 @@ Provides JWT token validation and user extraction.
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError
 
 from app.config import settings
 from app.storage.memory import get_storage
@@ -42,20 +43,21 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
         payload = jwt.decode(
             token,
             settings.SECRET_KEY,
-            algorithms=[settings.JWT_ALGORITHM]
+            algorithms=[settings.JWT_ALGORITHM],
+            options={"require": ["exp", "sub"]}
         )
         username: str = payload.get("sub")
         if username is None:
             raise credentials_exception
             
-    except JWTError:
+    except InvalidTokenError:
         raise credentials_exception
     
     # Get user from storage
     storage = get_storage()
     user = await storage.get_user(username)
     
-    if user is None:
+    if user is None or payload.get("session_version") != user.get("session_version"):
         raise credentials_exception
     
     # Return user without password hash
