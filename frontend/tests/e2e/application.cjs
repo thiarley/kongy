@@ -354,9 +354,7 @@ async function run() {
         assert.equal(copied.config.max_age, 123);
 
         await row(source).locator('.action-clone-route').click();
-        await page.locator('#routeCopySource option').first().waitFor({ state: 'attached' });
-        assert.equal(await page.locator('#routeCopySource').inputValue(), source.id);
-        await page.locator('.swal2-confirm').click();
+        await page.locator('#routeCloneName').waitFor();
         await page.locator('#routeCloneName').fill(source.name);
         await page.locator('.swal2-confirm').click();
         await page.locator('.swal2-validation-message').waitFor();

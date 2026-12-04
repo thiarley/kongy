@@ -29,6 +29,13 @@ class CopyRoutePlugins(RouteSource):
 class CloneRoute(RouteSource):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     paths: list[str] | None = None
+    hosts: list[str] | None = None
+    methods: list[str] | None = None
+    tags: list[str] | None = None
+    protocols: list[str] | None = None
+    strip_path: bool | None = None
+    preserve_host: bool | None = None
+    plugin_ids: Annotated[set[UUID] | None, Field(max_length=500)] = None
 
 
 async def route_in_service(client: KongClient, service_id: UUID, route_id: UUID) -> dict:
@@ -68,11 +75,21 @@ async def clone_route(data: CloneRoute):
     async with kong_write_lock:
         client = get_kong_client()
         source = await route_in_service(client, data.service_id, data.source_id)
-        plugins = await route_plugins(client, data.source_id)
+        source_plugins = await route_plugins(client, data.source_id)
+        if "plugin_ids" in data.model_fields_set and data.plugin_ids is not None:
+            selected = {str(plugin_id) for plugin_id in data.plugin_ids}
+            plugins = [entity_payload(plugin, "route") for plugin in source_plugins if plugin["id"] in selected]
+            if len(plugins) != len(selected):
+                raise HTTPException(409, "route_copy_plugins_changed")
+        else:
+            plugins = [entity_payload(plugin, "route") for plugin in source_plugins]
+
         payload = entity_payload(source)
         payload["name"] = data.name
-        if "paths" in data.model_fields_set:
-            payload["paths"] = data.paths or None
-        return await apply_route(client, RoutePlan(
-            data.name, payload, [entity_payload(plugin, "route") for plugin in plugins]
-        ))
+        for field in ("paths", "hosts", "methods", "tags"):
+            if field in data.model_fields_set:
+                payload[field] = getattr(data, field) or None
+        for field in ("protocols", "strip_path", "preserve_host"):
+            if field in data.model_fields_set and getattr(data, field) is not None:
+                payload[field] = getattr(data, field)
+        return await apply_route(client, RoutePlan(data.name, payload, plugins))

@@ -367,6 +367,8 @@
         "review_clone": "Review route clone",
         "clone_source": "Source · {name} · {count} plugin(s)",
         "clone_help": "Enter one path per line. The initial paths come from the source. Edit them to keep the two routes from matching the same requests.",
+        "clone_plugins_help": "Select which plugins to clone along with the route.",
+        "clone_toggle_all": "All",
         "new_name_required": "Enter a name different from the source route.",
         "wrong_service": "The source and destination must belong to the selected service. Refresh the list and try again.",
         "same_route": "Choose a different source route.",

@@ -1278,11 +1278,14 @@ input:checked+.toggle-slider:before {
     .route-import-popup .swal2-html-container { margin-right: 10px; margin-left: 10px; }
 }
 
-.route-copy-form { display: grid; gap: 8px; text-align: left; }
+.route-copy-form { display: grid; gap: 10px; text-align: left; }
 .route-copy-form p { margin: 0; overflow-wrap: anywhere; }
+.route-clone-form .form-group { display: grid; gap: 5px; margin-bottom: 0; }
+.route-clone-options { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; min-height: 38px; }
+.route-clone-plugins-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .route-copy-select { padding: 5px; color-scheme: dark; }
 .route-copy-select option { padding: 5px 8px; }
-.route-copy-plugins { max-height: 32vh; overflow: auto; border: 1px solid #334561; border-radius: 8px; }
-.route-copy-plugin { display: flex; align-items: center; gap: 8px; padding: 7px 10px; flex-wrap: wrap; }
+.route-copy-plugins { max-height: 26vh; overflow: auto; border: 1px solid #334561; border-radius: 8px; }
+.route-copy-plugin { display: flex; align-items: center; gap: 8px; padding: 7px 10px; flex-wrap: wrap; cursor: pointer; }
 .route-copy-plugin + .route-copy-plugin { border-top: 1px solid #334561; }
 .route-copy-plugin strong { overflow-wrap: anywhere; }

@@ -366,6 +366,8 @@
     "review_clone": "Revisar clonagem",
     "clone_source": "Origem · {name} · {count} plugin(s)",
     "clone_help": "Use um caminho por linha. Os caminhos iniciais são os da origem. Edite-os se quiser evitar que as duas rotas correspondam às mesmas requisições.",
+    "clone_plugins_help": "Marque os plugins que deseja clonar junto com a rota.",
+    "clone_toggle_all": "Todos",
     "new_name_required": "Informe um nome diferente do nome da origem.",
     "wrong_service": "A origem e o destino devem estar no serviço selecionado. Atualize a lista e tente de novo.",
     "same_route": "Escolha uma rota de origem diferente do destino.",
